@@ -1,0 +1,11 @@
+pytube
+moviepy==1.0.3
+polars
+torch
+torchvision
+pytorch_lightning
+pytubefix
+scipy
+librosa
+comet-ml>=3.44.4
+opencv-python

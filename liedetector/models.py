@@ -145,7 +145,7 @@ class DataModule(L.LightningDataModule):
     def setup(self, stage=None):
         full_dataset = CombinedDataset(
             self.video_folder,
-            frames_per_clip=self.frames_per_clip,
+            frames_per_second=self.frames_per_clip,
             frame_transform=self.frame_transform,
             audio_duration=self.audio_duration
         )

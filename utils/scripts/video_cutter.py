@@ -8,23 +8,34 @@ import openpyxl
 
 DEFAULT_XLSX_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "Dolosandklamczuch.xlsx")
 DEFAULT_OUTPUT_FOLDER =  os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),"datasets/dolos")
+DEFAULT_OUTPUT_FOLDER_KLAMCZUCH =  os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),"datasets/klamczuch")
+DEFAULT_XLSX_PATH_KLAMCZUCH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "klamczuch_dataset.xlsx")
+dolos_game =  "Would I Lie To You"
+klamczuch_game = "Gdzie jest Kłamczuch?"
+
+import re
 
 def time_to_seconds(time_str):
-    parts = time_str.split(':')
-    parts_int = [int(p) for p in parts]
-    if len(parts_int) == 3:
-        hours, minutes, seconds = parts_int
-        return hours * 3600 + minutes * 60 + seconds
-    elif len(parts_int) == 2:
-        minutes, seconds = parts_int
-        return minutes * 60 + seconds
-    elif len(parts_int) == 3 and parts_int[2] == 0:
-        minutes, seconds, _ = parts_int
-        return minutes * 60 + seconds
+    time_str = time_str.strip()
+    timedelta_match = re.match(r'(\d+)\s+day(?:s)?,?\s*(\d{1,2}):(\d{1,2}):(\d{1,2}(?:\.\d+)?)', time_str)
+    if timedelta_match:
+        days = int(timedelta_match.group(1))
+        hours = int(timedelta_match.group(2))
+        minutes = int(timedelta_match.group(3))
+        seconds = float(timedelta_match.group(4))
+        total_seconds = (days * 24   + hours)*60   + (minutes ) + seconds + 1
+        return total_seconds
     else:
-        raise ValueError(f"Invalid time format: {time_str}. Expected MM:SS, HH:MM:SS, or MM:SS:00.")
-
-
+        parts = time_str.split(':')
+        parts_int = [float(p) for p in parts]
+        if len(parts_int) == 3:
+            hours, minutes, seconds = parts_int
+            return (hours*60) + (minutes) + seconds + 1
+        elif len(parts_int) == 2:
+            minutes, seconds = parts_int
+            return (minutes * 60) + seconds
+        else:
+            raise ValueError(f"Nieprawidłowy format czasu: {time_str}. Oczekiwano D dni, HH:MM:SS lub HH:MM:SS lub MM:SS.")
 def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
     if not os.path.exists(output_folder):
         os.makedirs(output_folder)
@@ -61,11 +72,15 @@ def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
 
                 if game_show and game_show_col is not None and str(row_values[game_show_col - 1]).strip() != game_show:
                     continue
+                def get_cell_value(row, col):
+                    cell = sheet.cell(row=row, column=col)
+                    return str(cell.internal_value).strip() if cell.internal_value is not None else ""
 
-                video_url = str(row_values[url_col - 1]).strip()
-                output_filename_base = str(row_values[filename_col - 1]).strip()
-                start_time_str = str(row_values[start_col - 1]).strip()
-                end_time_str = str(row_values[end_col - 1]).strip()
+                video_url = get_cell_value(row_index, url_col)
+                output_filename_base = get_cell_value(row_index, filename_col)
+                start_time_str = get_cell_value(row_index, start_col)
+                end_time_str = get_cell_value(row_index, end_col)
+
 
                 try:
                     start_seconds = time_to_seconds(start_time_str)
@@ -112,9 +127,9 @@ def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Cut YouTube video segments based on an XLSX file.")
-    parser.add_argument("xlsx_file", nargs='?', default=DEFAULT_XLSX_PATH, help="Path to the XLSX file (default: Dolosandklamczuch.xlsx).")
-    parser.add_argument("output_folder", nargs='?', default=DEFAULT_OUTPUT_FOLDER, help="Output folder path (default: datasets/dolos).")
-    parser.add_argument("--game_show", default="Would I Lie To You", help="Optional: Filter by game show name.")
+    parser.add_argument("xlsx_file", nargs='?', default=DEFAULT_XLSX_PATH_KLAMCZUCH, help="Path to the XLSX file (default: Dolosandklamczuch.xlsx).")
+    parser.add_argument("output_folder", nargs='?', default=DEFAULT_OUTPUT_FOLDER_KLAMCZUCH, help="Output folder path (default: datasets/dolos).")
+    parser.add_argument("--game_show", default=klamczuch_game, help="Optional: Filter by game show name.")
 
     args = parser.parse_args()
 

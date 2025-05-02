@@ -9,3 +9,4 @@ scipy
 librosa
 comet-ml>=3.44.4
 opencv-python
+mtcnn

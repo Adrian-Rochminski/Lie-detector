@@ -1,7 +1,7 @@
 import csv
 from pytubefix import YouTube
 import os
-from moviepy.editor import VideoFileClip
+from moviepy import VideoFileClip
 import re
 import argparse
 import openpyxl
@@ -66,7 +66,7 @@ def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
             print(f"Error: Required column not found. Check names: {e}")
             return
 
-        for row_index in range(4, sheet.max_row + 3):
+        for row_index in range(4, sheet.max_row + 1):
             try:
                 row_values = [cell.value for cell in sheet[row_index]]
 
@@ -81,6 +81,11 @@ def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
                 start_time_str = get_cell_value(row_index, start_col)
                 end_time_str = get_cell_value(row_index, end_col)
 
+                output_path = os.path.join(output_folder, f"{output_filename_base}.mp4")
+
+                if os.path.exists(output_path):
+                    print(f"Plik '{output_filename_base}.mp4' już istnieje. Pomijam.")
+                    continue
 
                 try:
                     start_seconds = time_to_seconds(start_time_str)
@@ -96,7 +101,6 @@ def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
                 try:
                     yt = YouTube(video_url)
                     video_title = re.sub(r'[^\w\s-]', '', yt.title)
-                    output_path = os.path.join(output_folder, f"{output_filename_base}.mp4")
 
                     print(f"Downloading and cutting: {yt.title} ({video_url}) from {start_time_str} to {end_time_str}...")
 
@@ -109,7 +113,7 @@ def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
                         os.remove(temp_filepath)
                         print(f"Saved to: {output_path}")
                     else:
-                        print(f"Error: No suitable stream found.")
+                        print(f"Error: No suitable stream found for {video_url}.")
 
                 except Exception as e:
                     print(f"Error processing {video_url} in row {row_index}: {e}")
@@ -125,11 +129,12 @@ def cut_youtube_fragments(xlsx_file, output_folder, game_show=None):
         print(f"Error reading XLSX file: {e}")
 
 
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Cut YouTube video segments based on an XLSX file.")
-    parser.add_argument("xlsx_file", nargs='?', default=DEFAULT_XLSX_PATH_KLAMCZUCH, help="Path to the XLSX file (default: Dolosandklamczuch.xlsx).")
-    parser.add_argument("output_folder", nargs='?', default=DEFAULT_OUTPUT_FOLDER_KLAMCZUCH, help="Output folder path (default: datasets/dolos).")
-    parser.add_argument("--game_show", default=klamczuch_game, help="Optional: Filter by game show name.")
+    parser.add_argument("xlsx_file", nargs='?', default=DEFAULT_XLSX_PATH, help="Path to the XLSX file (default: Dolosandklamczuch.xlsx).")
+    parser.add_argument("output_folder", nargs='?', default=DEFAULT_OUTPUT_FOLDER, help="Output folder path (default: datasets/dolos).")
+    parser.add_argument("--game_show", default=dolos_game, help="Optional: Filter by game show name.")
 
     args = parser.parse_args()
 

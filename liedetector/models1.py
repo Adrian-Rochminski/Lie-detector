@@ -14,25 +14,29 @@ class ImageFeatureExtractor(nn.Module):
         return features
 
 class SpectrogramFeatureExtractor(nn.Module):
-    def __init__(self, input_channels=1, cnn_out_channels=64, rnn_hidden_size=128, num_layers=2):
+    def __init__(self, input_channels=3, cnn_out_channels=64, rnn_hidden_size=128, num_layers=2):
         super(SpectrogramFeatureExtractor, self).__init__()
         self.cnn = nn.Sequential(
-            nn.Conv2d(input_channels, 32, kernel_size=(3, 3), padding=1),
+            nn.Conv2d(input_channels, 16, kernel_size=(5, 5)),
             nn.ReLU(),
             nn.MaxPool2d(kernel_size=(2, 2)),
-            nn.Conv2d(32, cnn_out_channels, kernel_size=(3, 3), padding=1),
+            nn.Conv2d(16, 32, kernel_size=(3, 3)),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=(2, 2)),
+            nn.Conv2d(32, cnn_out_channels, kernel_size=(3, 3)),
             nn.ReLU(),
             nn.MaxPool2d(kernel_size=(2, 2)),
             nn.Flatten(1, 2) # Spłaszcz wymiary częstotliwości i kanałów
         )
         # Określ rozmiar wejścia do RNN po CNN
-        self.rnn = nn.LSTM(input_size=cnn_out_channels * (128//4) , # Dostosuj na podstawie wyjścia CNN
+        self.rnn = nn.LSTM(input_size=cnn_out_channels * 26, # Dostosuj na podstawie wyjścia CNN
                            hidden_size=rnn_hidden_size, num_layers=num_layers, batch_first=True)
 
     def forward(self, spec):
         # spec shape: (batch, channels, freq, time)
         cnn_features = self.cnn(spec) # shape: (batch, cnn_out_channels, time, flattened_freq) -> (batch, cnn_out_channels * flattened_freq, time) po transpozycji
         cnn_features = cnn_features.transpose(1, 2) # shape: (batch, time, cnn_out_channels * flattened_freq)
+        print(cnn_features.shape)
         rnn_out, _ = self.rnn(cnn_features) # shape: (batch, time, hidden_size)
         # Możesz wybrać ostatnie wyjście sekwencji lub zastosować pooling
         return rnn_out[:, -1, :] # Bierzemy tylko ostatnie wyjście

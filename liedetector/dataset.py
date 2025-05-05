@@ -2,19 +2,21 @@ import torch
 import numpy as np
 import librosa
 import librosa.display
-import moviepy as mp
 import os
 import cv2
 from PIL import Image
+from librosa.feature import melspectrogram
+from moviepy.video.io.VideoFileClip import VideoFileClip
 from torch.utils.data import Dataset
 from mtcnn import MTCNN
 import random
 import matplotlib.pyplot as plt
+from tqdm import tqdm
 
 def extract_audio_features(video_path, sample_rate=22050, duration=None):
     """Wyciąga mel-spektrogram z pliku wideo."""
     try:
-        video = mp.VideoFileClip(video_path)
+        video = VideoFileClip(video_path)
         audio = video.audio
         if audio is None:
             print(f"Wideo nie zawiera ścieżki audio: {video_path}")
@@ -29,11 +31,10 @@ def extract_audio_features(video_path, sample_rate=22050, duration=None):
         else:
             audio_mono = audio_array
 
-        print(f"Kształt audio_mono przed librosa: {audio_mono.shape}, typ: {type(audio_mono)}")
-        mel_spectrogram = librosa.feature.melspectrogram(y=audio_mono, sr=sample_rate, n_fft=2048, hop_length=512,
-                                                         n_mels=128)
+        mel_spectrogram = librosa.feature.melspectrogram(y=audio_mono, sr=sample_rate, n_fft=2048, hop_length=512, n_mels=128)
         mel_spectrogram = librosa.power_to_db(mel_spectrogram, ref=np.max)
         mel_spectrogram = np.expand_dims(mel_spectrogram, axis=0)
+        video.close()
         return torch.tensor(mel_spectrogram, dtype=torch.float32)
 
     except ImportError:
@@ -43,8 +44,80 @@ def extract_audio_features(video_path, sample_rate=22050, duration=None):
         print(f"Wystąpił błąd podczas wyodrębniania dźwięku z {video_path}: {e}")
         return torch.zeros(1, 128, 87)
 
+def load_video_data(video_folder, load_frames=True, load_spectrograms=True, load_faces=True, target_fps=1, sample_rate=22050, duration=None, min_face_size=20, device='cpu', limit=None):
+    """Wczytuje dane z plików wideo i zwraca je w postaci słownika."""
+    video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
+    frames_data, spectrograms_data, faces_data = [], [], []
+    detector = MTCNN(device=device)
+
+    for i, video_file in enumerate(tqdm(video_files)):
+        if limit is not None and i > limit:
+            break
+
+        video_path = os.path.join(video_folder, video_file)
+        label = 1 if "truth" in os.path.basename(video_path) else 0
+
+        if load_frames:
+            cap = cv2.VideoCapture(video_path)
+            frame_rate = cap.get(cv2.CAP_PROP_FPS)
+            extraction_interval = int(frame_rate / target_fps) if target_fps > 0 else 1
+            frame_number = 0
+
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    break
+                if frame_number % extraction_interval == 0:
+                    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    resized_frame = cv2.resize(frame, (224, 224))
+                    frames_data.append((resized_frame, label))
+                frame_number += 1
+            cap.release()
+
+        if load_spectrograms:
+            spectrogram = extract_audio_features(video_path, sample_rate, duration)
+            if spectrogram is not None and spectrogram.shape[2] > 1:
+                spectrograms_data.append((spectrogram, label))
+
+        if load_faces:
+            cap = cv2.VideoCapture(video_path)
+            frame_rate = cap.get(cv2.CAP_PROP_FPS)
+            extraction_interval = int(frame_rate / target_fps) if target_fps > 0 else 1
+            frame_number = 0
+
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    break
+                if frame_number % extraction_interval == 0:
+                    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    faces_data_frame = detector.detect_faces(rgb_frame)
+                    if faces_data_frame:
+                        for face in faces_data_frame:
+                            x, y, w, h = face['box']
+                            margin_percent = 0.1
+                            margin_x = int(w * margin_percent)
+                            margin_y = int(h * margin_percent)
+                            start_x = max(0, x - margin_x)
+                            start_y = max(0, y - margin_y)
+                            end_x = min(rgb_frame.shape[1], x + w + margin_x)
+                            end_y = min(rgb_frame.shape[0], y + h + margin_y)
+                            cropped_face = Image.fromarray(rgb_frame[start_y:end_y, start_x:end_x])
+                            target_size = (128, 128)
+                            resized_face = cropped_face.resize(target_size)
+                            faces_data.append((resized_face, 1))
+                frame_number += 1
+            cap.release()
+
+    return {
+        'frames': frames_data if load_frames else [],
+        'spectrograms': spectrograms_data if load_spectrograms else [],
+        'faces': faces_data if load_faces else []
+    }
+
+
 class VideoSpectrogramDataset(Dataset):
-    def __init__(self, video_folder, transform=None, sample_rate=22050, duration=None):
+    def __init__(self, video_folder=None, data=None, transform=None, sample_rate=22050, duration=None):
         """
         Args:
             video_folder (string): Ścieżka do folderu zawierającego pliki wideo.
@@ -52,19 +125,23 @@ class VideoSpectrogramDataset(Dataset):
             sample_rate (int): Częstotliwość próbkowania dźwięku.
             duration (float, optional): Maksymalny czas trwania dźwięku do wyciągnięcia (w sekundach).
         """
-        self.video_folder = video_folder
-        self.transform = transform
-        self.sample_rate = sample_rate
         self.duration = duration
-        self.video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
-        self.data = self._load_data()
+        self.sample_rate = sample_rate
+        if data:
+            self.data = data['frames']
+        else:
+            self.video_folder = video_folder
+            self.video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
+            self.data = self._load_data()
+        self.transform = transform
         self._calculate_statistics()
         self._show_sample_spectrograms(5)
 
     def _load_data(self):
         """Ładuje dane (spektrogramy i labele) z wszystkich filmów w folderze."""
         dataset = []
-        for video_file in self.video_files:
+        print('Ładowanie video i tworzenie spektrogramów ')
+        for video_file in tqdm(self.video_files):
             video_path = os.path.join(self.video_folder, video_file)
             spectrogram = extract_audio_features(video_path, self.sample_rate, self.duration)
             if spectrogram is not None and spectrogram.shape[2] > 1: # Sprawdź, czy spektrogram nie jest zerowy i ma sensowny kształt
@@ -73,22 +150,16 @@ class VideoSpectrogramDataset(Dataset):
         return dataset
 
     def _calculate_statistics(self):
-        """Oblicza statystyki datasetu."""
-        self.clip_count = len(self.video_files)
         self.total_spectrograms = len(self.data)
         self.label_counts = {0: 0, 1: 0}
         self.spectrogram_shapes = set()
-
         for spec, label in self.data:
             self.label_counts[label] += 1
             self.spectrogram_shapes.add(spec.shape)
-
-        print(f"Przetworzono {self.clip_count} klipów wideo.")
         print(f"Wygenerowano łącznie {self.total_spectrograms} spektrogramów.")
         print(f"Liczba spektrogramów z labelką 'deception' (0): {self.label_counts[0]}")
         print(f"Liczba spektrogramów z labelką 'truth' (1): {self.label_counts[1]}")
         print(f"Różne kształty spektrogramów w datasetcie: {self.spectrogram_shapes}")
-        print("Uwaga: Różne kształty spektrogramów mogą powodować problemy podczas batchowania.")
 
     def _show_sample_spectrograms(self, num_samples=5):
         """Wyświetla kilka przykładowych spektrogramów z datasetu."""
@@ -101,7 +172,7 @@ class VideoSpectrogramDataset(Dataset):
         print(f"\nPrzykładowe {len(sample_data)} spektrogramów:")
         fig, axes = plt.subplots(1, len(sample_data), figsize=(15, 3))
         for i, (spectrogram, label) in enumerate(sample_data):
-            librosa.display.specshow(spectrogram[0].numpy(), sr=self.sample_rate, hop_length=512, x_axis='time',
+            librosa.display.specshow(spectrogram[0], sr=self.sample_rate, hop_length=512, x_axis='time',
                                      y_axis='mel', ax=axes[i])
             axes[i].axis('off')
         plt.tight_layout()
@@ -119,7 +190,7 @@ class VideoSpectrogramDataset(Dataset):
         return spectrogram, label
 
 class VideoFrameDataset(Dataset):
-    def __init__(self, video_folder, target_fps=1, transform=None, target_resolution=(224, 224)):
+    def __init__(self, video_folder=None, data=None, target_fps=1, transform=None, target_resolution=(224, 224)):
         """
         Args:
             video_folder (string): Ścieżka do folderu zawierającego pliki wideo.
@@ -127,12 +198,15 @@ class VideoFrameDataset(Dataset):
             transform (callable, optional): Opcjonalne transformacje do zastosowania na obrazach.
             target_resolution (tuple): Docelowa rozdzielczość obrazów (wysokość, szerokość).
         """
-        self.video_folder = video_folder
         self.target_fps = target_fps
-        self.transform = transform
         self.target_resolution = target_resolution
-        self.video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
-        self.data = self._load_data()
+        if data:
+            self.data = data['frames']
+        else:
+            self.video_folder = video_folder
+            self.video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
+            self.data = self._load_data()
+        self.transform = transform
         self._calculate_statistics()
         self._show_sample_images(5)
 
@@ -165,7 +239,8 @@ class VideoFrameDataset(Dataset):
     def _load_data(self):
         """Ładuje dane z wszystkich filmów w folderze."""
         dataset = []
-        for video_file in self.video_files:
+        print('Ładowanie wideo ')
+        for video_file in tqdm(self.video_files):
             video_path = os.path.join(self.video_folder, video_file)
             frames, label = self._extract_frames_from_video(video_path)
             for frame in frames:
@@ -173,33 +248,42 @@ class VideoFrameDataset(Dataset):
         return dataset
 
     def _calculate_statistics(self):
-        """Oblicza statystyki datasetu."""
-        self.clip_count = len(self.video_files)
         self.total_frames_extracted = len(self.data)
         self.label_counts = {0: 0, 1: 0}
-        self.frames_per_clip = []
-
-        clip_frame_counts = {}
-        for video_file in self.video_files:
-            video_path = os.path.join(self.video_folder, video_file)
-            cap = cv2.VideoCapture(video_path)
-            if cap.isOpened():
-                frame_rate = cap.get(cv2.CAP_PROP_FPS)
-                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                extraction_interval = int(frame_rate / self.target_fps) if self.target_fps > 0 else 1
-                num_extracted_frames = (total_frames // extraction_interval) + (1 if total_frames % extraction_interval != 0 else 0) if extraction_interval > 0 else total_frames
-                self.frames_per_clip.append(num_extracted_frames)
-                label = 1 if "truth" in os.path.basename(video_path) else 0
-                self.label_counts[label] += num_extracted_frames
-                cap.release()
-
-        self.avg_frames_per_clip = sum(self.frames_per_clip) / len(self.frames_per_clip) if self.frames_per_clip else 0
-
-        print(f"Przetworzono {self.clip_count} klipów wideo.")
+        for _, label in self.data:
+            self.label_counts[label] += 1
         print(f"Wyciągnięto łącznie {self.total_frames_extracted} obrazów.")
         print(f"Liczba obrazów z labelką 'deception' (0): {self.label_counts[0]}")
         print(f"Liczba obrazów z labelką 'truth' (1): {self.label_counts[1]}")
-        print(f"Średnia liczba klatek na klip: {self.avg_frames_per_clip:.2f}")
+
+    # def _calculate_statistics(self):
+    #     """Oblicza statystyki datasetu."""
+    #     self.clip_count = len(self.video_files)
+    #     self.total_frames_extracted = len(self.data)
+    #     self.label_counts = {0: 0, 1: 0}
+    #     self.frames_per_clip = []
+    #
+    #     clip_frame_counts = {}
+    #     for video_file in self.video_files:
+    #         video_path = os.path.join(self.video_folder, video_file)
+    #         cap = cv2.VideoCapture(video_path)
+    #         if cap.isOpened():
+    #             frame_rate = cap.get(cv2.CAP_PROP_FPS)
+    #             total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    #             extraction_interval = int(frame_rate / self.target_fps) if self.target_fps > 0 else 1
+    #             num_extracted_frames = (total_frames // extraction_interval) + (1 if total_frames % extraction_interval != 0 else 0) if extraction_interval > 0 else total_frames
+    #             self.frames_per_clip.append(num_extracted_frames)
+    #             label = 1 if "truth" in os.path.basename(video_path) else 0
+    #             self.label_counts[label] += num_extracted_frames
+    #             cap.release()
+    #
+    #     self.avg_frames_per_clip = sum(self.frames_per_clip) / len(self.frames_per_clip) if self.frames_per_clip else 0
+    #
+    #     print(f"Przetworzono {self.clip_count} klipów wideo.")
+    #     print(f"Wyciągnięto łącznie {self.total_frames_extracted} obrazów.")
+    #     print(f"Liczba obrazów z labelką 'deception' (0): {self.label_counts[0]}")
+    #     print(f"Liczba obrazów z labelką 'truth' (1): {self.label_counts[1]}")
+    #     print(f"Średnia liczba klatek na klip: {self.avg_frames_per_clip:.2f}")
 
     def _show_sample_images(self, num_samples=5):
         """Wyświetla kilka przykładowych zdjęć z datasetu."""
@@ -229,7 +313,7 @@ class VideoFrameDataset(Dataset):
         return image, label
 
 class VideoFaceDetectionDataset(Dataset):
-    def __init__(self, video_folder, target_fps=1, transform=None, min_face_size=20, device='cpu'):
+    def __init__(self, video_folder=None, data=None, target_fps=1, transform=None, min_face_size=20, device='cpu'):
         """
         Args:
             video_folder (string): Ścieżka do folderu zawierającego pliki wideo.
@@ -238,14 +322,17 @@ class VideoFaceDetectionDataset(Dataset):
             min_face_size (int): Minimalny rozmiar wykrywanej twarzy w pikselach.
             device (string): Urządzenie, na którym ma działać model MTCNN ('cpu' lub 'cuda').
         """
-        self.video_folder = video_folder
         self.target_fps = target_fps
-        self.transform = transform
         self.min_face_size = min_face_size
-        self.device = device
-        self.video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
-        self.detector = MTCNN( device=device)
-        self.data = self._load_data()
+        if data:
+            self.data = data['faces']
+        else:
+            self.video_folder = video_folder
+            self.device = device
+            self.video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
+            self.detector = MTCNN(device=device)
+            self.data = self._load_data()
+        self.transform = transform
         self._show_sample_faces(5)
 
     def _extract_frames_and_detect_faces(self, video_path):
@@ -289,7 +376,8 @@ class VideoFaceDetectionDataset(Dataset):
     def _load_data(self):
         """Ładuje dane z wszystkich filmów w folderze, wyciąga klatki i wykrywa twarze."""
         dataset = []
-        for video_file in self.video_files:
+        print('Ładowanie wideo i wykrywanie twarzy ')
+        for video_file in tqdm(self.video_files):
             video_path = os.path.join(self.video_folder, video_file)
             detected_faces = self._extract_frames_and_detect_faces(video_path)
             for face in detected_faces:

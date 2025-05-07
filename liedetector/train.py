@@ -1,186 +1,251 @@
+import comet_ml
 import os
-import random
-
-import cv2
-import numpy as np
-import pytorch_lightning as L
 import torch
-from liedetector.models import VideoClassificationNN, DataModule
-from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
+from torch.utils.data import DataLoader
+from torchmetrics import MetricCollection
+from torchmetrics.classification import BinaryAccuracy, BinaryF1Score, BinaryPrecision, BinaryRecall
+from torchvision import transforms
+import pytorch_lightning as pl
 from pytorch_lightning.loggers import CometLogger
-from liedetector.dataset import CombinedDataset, extract_frames, FaceAudioDataset
-import torchvision.transforms as T
-from torch.utils.data import DataLoader, Dataset
-from PIL import Image, ImageDraw
+from torchvision.transforms import v2
 
-DEFAULT_OUTPUT_FOLDER =  os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),"datasets/dolos")
-LABELS = {"truth": 0, "deception": 1}
+from models import ImageFeatureExtractor, SpectrogramFeatureExtractor, FaceFeatureExtractor
+from dataset import VideoFrameDataset, VideoSpectrogramDataset, VideoFaceDetectionDataset, load_video_data
+from sklearn.model_selection import train_test_split
+from dotenv import load_dotenv
 
-def visualize_face_detections(dataset, num_examples=5):
-    for i in range(min(num_examples, len(dataset))):
-        (original_frames, audio_features, face_patches), label = dataset[i]
-        video_path, _ = dataset.video_files[i]
-        frames_np_original = extract_frames(video_path, frame_rate=dataset.frames_per_second)
-        expected_frames = int(dataset.audio_duration * dataset.frames_per_second)
+load_dotenv()
+# Konfiguracja Comet ML
+COMET_API_KEY = os.getenv("COMET_API_KEY")  # Stwórz plik .env
+COMET_PROJECT_NAME = "lie-detection"  # Zastąp nazwą swojego projektu
 
-        if len(frames_np_original) > expected_frames:
-            frames_np_original = frames_np_original[:expected_frames]
-        elif len(frames_np_original) < expected_frames and frames_np_original:
-            last_frame = frames_np_original[-1]
-            padding = [last_frame] * (expected_frames - len(frames_np_original))
-            frames_np_original = frames_np_original + padding
-        elif not frames_np_original:
-            frames_np_original = [np.zeros((224, 224, 3), dtype=np.uint8)] * expected_frames
+# Hiperparametry
+BATCH_SIZE = 32
+LEARNING_RATE = 1e-4
+EPOCHS = 10
+TARGET_FPS = 2
+TARGET_RESOLUTION = (224, 224)
+MIN_FACE_SIZE = 80
+SPECTROGRAM_DURATION = 5
+SAMPLE_RATE = 22050
 
-        print(f"\nPrzykład {i + 1}, Etykieta: {label} ({list(LABELS.keys())[list(LABELS.values()).index(label)]})")
-        num_faces_extracted = face_patches.shape[0]
-        print(f"  Liczba wyciągniętych sekwencji twarzy: {num_faces_extracted}")
+LABELS = {
+    "truth": 0,
+    "deception": 1,
+}
 
-        if len(frames_np_original) > 0:
-            # Wybierz losowy indeks klatki do wizualizacji
-            frame_index = random.randint(0, len(frames_np_original) - 1)
-            frame_np = frames_np_original[frame_index].permute(1, 2, 0).numpy().astype(np.uint8)
-            frame_pil = Image.fromarray(frame_np)
-            draw = ImageDraw.Draw(frame_pil)
+# Ścieżki do folderów z danymi
+video_folder_images_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos")
+video_folder_faces_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos")
 
-            # Wykryj twarze na oryginalnej klatce
-            face_detector = cv2.dnn.readNetFromCaffe(PROTOTXT_PATH, MODEL_PATH)
-            h, w = frame_np.shape[:2]
-            blob = cv2.dnn.blobFromImage(frame_np, 1.0, (300, 300), (104.0, 177.0, 123.0))
-            face_detector.setInput(blob)
-            detections = face_detector.forward()
-            for i_det in range(detections.shape[2]):
-                confidence = detections[0, 0, i_det, 2]
-                if confidence > 0.5:
-                    box = detections[0, 0, i_det, 3:7] * np.array([w, h, w, h])
-                    (startX, startY, endX, endY) = box.astype("int")
-                    draw.rectangle(((startX, startY), (endX, endY)), outline=(0, 255, 0), width=2)
+# Transformacje
+transform = transforms.Compose([
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+])
 
-            frame_pil.show(title=f"Przykład {i + 1} - Oryginalna Klatka z Wykrytymi Twarzami")
+class LieDetectionModel(pl.LightningModule):
+    def __init__(self, model_type, learning_rate):
+        super().__init__()
+        self.learning_rate = learning_rate
+        self.model_type = model_type
 
-            if num_faces_extracted > 0:
-                face_tensor = face_patches[frame_index].cpu().permute(1, 2, 0)
-                face_pil = T.ToPILImage()(face_tensor)
-                face_pil.show(title=f"Przykład {i + 1} - Wycięta Twarz (Klatka {frame_index})")
-            else:
-                print("  Nie wykryto twarzy w tej sekwencji.")
+        if model_type == "image_spectrogram":
+            self.image_extractor = ImageFeatureExtractor()
+            self.spectrogram_extractor = SpectrogramFeatureExtractor()
+            self.fusion = torch.nn.Linear(2048 + 128, 256)
+            self.classifier = torch.nn.Linear(256, 1)
+        elif model_type == "face_spectrogram":
+            self.face_extractor = FaceFeatureExtractor()
+            self.spectrogram_extractor = SpectrogramFeatureExtractor()
+            self.fusion = torch.nn.Linear(128 + 128, 256)
+            self.classifier = torch.nn.Linear(256, 1)
         else:
-            print("  Brak klatek do wizualizacji.")
+            raise ValueError(f"Nieznany typ modelu: {model_type}. Wybierz 'image_spectrogram' lub 'face_spectrogram'.")
+
+        self.relu = torch.nn.ReLU()
+        self.sigmoid = torch.nn.Sigmoid()
+        self.criterion = torch.nn.BCELoss()
+
+        metrics = MetricCollection([
+            BinaryAccuracy(threshold=0.5),
+            BinaryF1Score(threshold=0.5),
+            BinaryPrecision(threshold=0.5),
+            BinaryRecall(threshold=0.5),
+        ])
+
+        self.train_metrics = metrics.clone(prefix='train_')
+        self.valid_metrics = metrics.clone(prefix='val_')
+
+        self.test_labels, self.test_preds = [], []
+        self.test_logits = []
+
+    def forward(self, x1, x2):
+        if self.model_type == "image_spectrogram":
+            image_features = self.image_extractor(x1)
+            spectrogram_features = self.spectrogram_extractor(x2)
+            combined = torch.cat((image_features, spectrogram_features), dim=1)
+        elif self.model_type == "face_spectrogram":
+            face_features = self.face_extractor(x1)
+            spectrogram_features = self.spectrogram_extractor(x2)
+            combined = torch.cat((face_features, spectrogram_features), dim=1)
+        else:
+            raise ValueError("Błąd w forward pass: nieznany typ modelu.")
+
+        fused = self.relu(self.fusion(combined))
+        return self.sigmoid(self.classifier(fused))
+
+    def training_step(self, batch, batch_idx):
+        x1, x2, y = batch
+        y = y.float().unsqueeze(1)
+        logits = self(x1, x2)
+        loss = self.criterion(logits, y)
+        self.log('train_loss', loss)
+        output = self.train_metrics(logits, y)
+        self.log_dict(output)
+        return loss
+
+    def validation_step(self, batch, batch_idx):
+        x1, x2, y = batch
+        y = y.float().unsqueeze(1)
+        logits = self(x1, x2)
+        loss = self.criterion(logits, y)
+        self.valid_metrics.update(logits, y)
+        self.log('val_loss', loss)
+        return loss
+
+    def on_validation_epoch_end(self):
+        output = self.valid_metrics.compute()
+        self.log_dict(output)
+        self.valid_metrics.reset()
+
+    def test_step(self, batch, batch_idx):
+        x1, x2, y = batch
+        y = y.float().unsqueeze(1)
+        logits = self(x1, x2)
+        loss = self.criterion(logits, y)
+        preds = (logits > 0.5).float()
+        acc = (preds == y).float().mean()
+        self.log('test_loss', loss)
+        self.log('test_acc', acc)
+        self.test_preds.append(preds)
+        self.test_labels.append(y)
+        self.test_logits.append(logits)
+        return loss, acc
+
+    def on_test_epoch_end(self):
+        self.test_labels = torch.cat(self.test_labels).cpu().numpy()
+        self.test_preds = torch.cat(self.test_preds).cpu().numpy()
+        self.logger.experiment.log_confusion_matrix(y_true=self.test_labels, y_predicted=self.test_preds)
+        self.test_logits = torch.cat(self.test_logits).cpu().numpy()
+        self.logger.experiment.log_other('test_logits', self.test_logits)
+        self.logger.experiment.log_other('test_labels', self.test_labels)
+        self.test_labels, self.test_preds, self.test_logits = [], [], []
+
+    def configure_optimizers(self):
+        optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        return optimizer
+
+def create_dataloaders(video_folder, model_type, batch_size, transform, target_fps, target_resolution, min_face_size, spectrogram_duration, sample_rate, limit):
+    if model_type == "image_spectrogram":
+        data = load_video_data(video_folder, load_frames=True, load_spectrograms=True, load_faces=False, limit=limit)
+
+        image_dataset = VideoFrameDataset(data=data, target_fps=target_fps, transform=transform, target_resolution=target_resolution)
+        spectrogram_dataset = VideoSpectrogramDataset(data=data, transform=transform, duration=spectrogram_duration, sample_rate=sample_rate)
+
+        # Zakładamy, że liczba próbek w obu datasetach jest porównywalna i odpowiadają sobie
+        # Jeśli nie, będziesz musiał zaimplementować bardziej zaawansowane łączenie
+        combined_data = []
+        min_len = min(len(image_dataset), len(spectrogram_dataset))
+        for i in range(min_len):
+            img, label_img = image_dataset[i]
+            spec, label_spec = spectrogram_dataset[i]
+            # Zakładamy, że labelki są takie same
+            combined_data.append(((img), (spec), label_img))
+
+        # Podział na train, val, test
+        train_val_data, test_data = train_test_split(combined_data, test_size=0.2, random_state=42)
+        train_data, val_data = train_test_split(train_val_data, test_size=0.25, random_state=42) # 0.25 z 0.8 daje 0.2
+
+        def collate_fn(batch):
+            images = torch.stack([item[0] for item in batch])
+            spectrograms = torch.stack([item[1] for item in batch])
+            labels = torch.tensor([item[2] for item in batch])
+            return images, spectrograms, labels
+
+        train_loader = DataLoader(train_data, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
+        val_loader = DataLoader(val_data, batch_size=batch_size, collate_fn=collate_fn)
+        test_loader = DataLoader(test_data, batch_size=batch_size, collate_fn=collate_fn)
+
+        return train_loader, val_loader, test_loader
+
+    elif model_type == "face_spectrogram":
+        data = load_video_data(video_folder, load_frames=True, load_spectrograms=False, load_faces=True, limit=limit)
+
+        face_dataset = VideoFaceDetectionDataset(data=data, target_fps=target_fps, transform=transform, min_face_size=min_face_size, device='gpu')
+        spectrogram_dataset = VideoSpectrogramDataset(data=data, transform=transform, duration=spectrogram_duration, sample_rate=sample_rate)
+
+        # Ponownie, zakładamy synchronizację i podobną liczbę próbek
+        combined_data = []
+        min_len = min(len(face_dataset), len(spectrogram_dataset))
+        for i in range(min_len):
+            face, label_face = face_dataset[i]
+            spec, label_spec = spectrogram_dataset[i]
+            combined_data.append(((face), (spec), label_face))
+
+        train_val_data, test_data = train_test_split(combined_data, test_size=0.2, random_state=42)
+        train_data, val_data = train_test_split(train_val_data, test_size=0.25, random_state=42)
+
+        def collate_fn(batch):
+            faces = torch.stack([item[0] for item in batch])
+            spectrograms = torch.stack([item[1] for item in batch])
+            labels = torch.tensor([item[2] for item in batch])
+            return faces, spectrograms, labels
+
+        train_loader = DataLoader(train_data, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
+        val_loader = DataLoader(val_data, batch_size=batch_size, collate_fn=collate_fn)
+        test_loader = DataLoader(test_data, batch_size=batch_size, collate_fn=collate_fn)
+
+        return train_loader, val_loader, test_loader
+
+    else:
+        raise ValueError(f"Nieznany typ modelu: {model_type}")
 
 if __name__ == '__main__':
-    data_module = DataModule(video_folder=DEFAULT_OUTPUT_FOLDER, batch_size=16, audio_duration=5)
-    data_module.setup()
+    model_type = "face_spectrogram" # Wybierz "image_spectrogram" lub "face_spectrogram"
 
-    frame_transform = T.Compose([
-        T.Resize((224, 224)),
-        T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+    transform = v2.Compose([
+        v2.ToImage(),
+        v2.ToDtype(dtype=torch.float32, scale=True)
     ])
-    #
-    # full_dataset = CombinedDataset(
-    #     video_folder=DEFAULT_OUTPUT_FOLDER,
-    #     label_mapping=LABELS,
-    #     frames_per_second=16,
-    #     frame_transform=frame_transform,
-    #     audio_duration=5
-    # )
-    #
-    # num_videos_loaded = len(full_dataset)
-    # total_frames_extracted = 0
-    # total_audio_features_extracted = 0
-    # videos_with_audio = 0
-    # videos_without_audio = 0
-    #
-    # print(f"Ładowanie statystyk z {num_videos_loaded} filmów...")
-    #
-    # for i in range(len(full_dataset)):
-    #     (frames, audio_features), label = full_dataset[i]
-    #     total_frames_extracted += frames.shape[0]
-    #     if audio_features.ndim == 3 and audio_features.shape[1] > 0 and audio_features.shape[2] > 0:
-    #         total_audio_features_extracted += 1  # Liczymy jako jeden zestaw cech na film
-    #         videos_with_audio += 1
-    #     else:
-    #         videos_without_audio += 1
-    #
-    # print("\n--- Statystyki Datasetu ---")
-    # print(f"Liczba wczytanych filmów: {num_videos_loaded}")
-    # print(f"Łączna liczba wyciągniętych klatek: {total_frames_extracted}")
-    # print(f"Liczba filmów z wyciągniętymi cechami audio: {videos_with_audio}")
-    # print(f"Liczba filmów bez ścieżki audio lub z problemami: {videos_without_audio}")
-    #
-    # if num_videos_loaded > 0:
-    #     average_frames_per_video = total_frames_extracted / num_videos_loaded
-    #     print(f"Średnia liczba klatek na film: {average_frames_per_video:.2f}")
-    #
-    #     if videos_with_audio > 0:
-    #         average_audio_per_video = videos_with_audio / num_videos_loaded
-    #         print(f"Procent filmów z wyciągniętymi cechami audio: {average_audio_per_video * 100:.2f}%")
-    #     else:
-    #         print("Nie wyciągnięto cech audio z żadnego filmu.")
-    # else:
-    #     print("Nie wczytano żadnych filmów.")
 
-    face_audio_dataset = FaceAudioDataset(
-        video_folder=DEFAULT_OUTPUT_FOLDER,
-        label_mapping=LABELS,
-        frames_per_second=16,
-        frame_transform=frame_transform,
-        audio_duration=5
+    # Inicjalizacja Comet Logger
+    comet_logger = CometLogger(
+        api_key=COMET_API_KEY,
+        project=COMET_PROJECT_NAME,
+        name=f"lie-detection-{model_type}"
     )
-    print(f"\nLiczba próbek w FaceAudioDataset: {len(face_audio_dataset)}")
 
-    total_frames_extracted_face = 0
-    total_audio_features_extracted_face = 0
-    total_face_patches_extracted = 0
-    videos_with_audio_face = 0
-    videos_without_audio_face = 0
-    num_videos_face = len(face_audio_dataset)
+    train_loader, val_loader, test_loader = create_dataloaders(
+        video_folder=video_folder_faces_spec if model_type == "face_spectrogram" else video_folder_images_spec,
+        model_type=model_type,
+        batch_size=BATCH_SIZE,
+        transform=transform,
+        target_fps=TARGET_FPS,
+        target_resolution=TARGET_RESOLUTION,
+        min_face_size=MIN_FACE_SIZE,
+        spectrogram_duration=SPECTROGRAM_DURATION,
+        sample_rate=SAMPLE_RATE,
+        limit=None
+    )
 
-    print(f"\nŁadowanie statystyk z FaceAudioDataset ({num_videos_face} filmów)...")
+    model = LieDetectionModel(model_type=model_type, learning_rate=LEARNING_RATE)
 
-    for i in range(num_videos_face):
-        (frames, audio_features, face_patches), label = face_audio_dataset[i]
-        total_frames_extracted_face += frames.shape[0]
-        total_face_patches_extracted += face_patches.shape[0]
-        if audio_features.ndim == 3 and audio_features.shape[1] > 0 and audio_features.shape[2] > 0:
-            total_audio_features_extracted_face += 1
-            videos_with_audio_face += 1
-        else:
-            videos_without_audio_face += 1
+    trainer = pl.Trainer(max_epochs=EPOCHS, logger=comet_logger)
 
-    print("\n--- Statystyki FaceAudioDataset ---")
-    print(f"Liczba wczytanych filmów: {num_videos_face}")
-    print(f"Łączna liczba wyciągniętych klatek: {total_frames_extracted_face}")
-    print(f"Łączna liczba wyciągniętych sekwencji twarzy: {total_face_patches_extracted}")
-    print(f"Liczba filmów z wyciągniętymi cechami audio: {videos_with_audio_face}")
-    print(f"Liczba filmów bez ścieżki audio lub z problemami: {videos_without_audio_face}")
+    trainer.fit(model, train_loader, val_loader)
 
-    model = VideoClassificationNN(learning_rate=1e-4, num_classes=2, frames_per_clip=16)
-    #
-    # logger = CometLogger(
-    #     api_key="lliw2sljNWoBqtmqb9KztyYsG",
-    #     project="lie-detection"
-    # )
-    #
-    # early_stopping_callback = EarlyStopping(monitor='val_loss', patience=10)
-    # model_checkpoint_callback = ModelCheckpoint(
-    #     monitor='val_loss',
-    #     dirpath='video_checkpoints',
-    #     filename='video-{epoch:02d}-{val_loss:.2f}',
-    #     save_top_k=1,
-    #     mode='min',
-    #     save_last=True,
-    # )
-    #
-    # trainer = L.Trainer(
-    #     max_epochs=100,
-    #     accelerator="auto",
-    #     devices=1 if torch.cuda.is_available() else 1,
-    #     callbacks=[early_stopping_callback, model_checkpoint_callback],
-    #     logger=logger,
-    # )
-    #
-    # trainer.fit(model,
-    #             train_dataloaders=data_module.train_dataloader(),
-    #             val_dataloaders=data_module.val_dataloader())
-    #
-    # trainer.test(dataloaders=data_module.test_dataloader())
+    results = trainer.test(model, test_loader)
+    print(f"Wyniki testu dla modelu {model_type}: {results}")
+
+    comet_logger.experiment.end()

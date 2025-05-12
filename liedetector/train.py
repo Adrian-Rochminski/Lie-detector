@@ -4,7 +4,7 @@ import torch
 from torch.utils.data import DataLoader
 from torchmetrics import MetricCollection
 from torchmetrics.classification import BinaryAccuracy, BinaryF1Score, BinaryPrecision, BinaryRecall
-from torchvision import transforms
+from torchvision import transforms, models
 import pytorch_lightning as pl
 from pytorch_lightning.loggers import CometLogger
 from torchvision.transforms import v2
@@ -20,7 +20,7 @@ COMET_API_KEY = os.getenv("COMET_API_KEY")  # Stwórz plik .env
 COMET_PROJECT_NAME = "lie-detection"  # Zastąp nazwą swojego projektu
 
 # Hiperparametry
-BATCH_SIZE = 32
+BATCH_SIZE = 16
 LEARNING_RATE = 1e-4
 EPOCHS = 10
 TARGET_FPS = 2
@@ -56,9 +56,12 @@ class LieDetectionModel(pl.LightningModule):
             self.fusion = torch.nn.Linear(2048 + 128, 256)
             self.classifier = torch.nn.Linear(256, 1)
         elif model_type == "face_spectrogram":
-            self.face_extractor = FaceFeatureExtractor()
+            # self.face_extractor = FaceFeatureExtractor()
+            face_model = models.video.r2plus1d_18(weights=models.video.R2Plus1D_18_Weights.DEFAULT)
+            face_model = torch.nn.Sequential(*(list(face_model.children())[:-1]))
+            self.face_extractor = face_model
             self.spectrogram_extractor = SpectrogramFeatureExtractor()
-            self.fusion = torch.nn.Linear(128 + 128, 256)
+            self.fusion = torch.nn.Linear(512 + 128, 256)
             self.classifier = torch.nn.Linear(256, 1)
         else:
             raise ValueError(f"Nieznany typ modelu: {model_type}. Wybierz 'image_spectrogram' lub 'face_spectrogram'.")
@@ -86,7 +89,7 @@ class LieDetectionModel(pl.LightningModule):
             spectrogram_features = self.spectrogram_extractor(x2)
             combined = torch.cat((image_features, spectrogram_features), dim=1)
         elif self.model_type == "face_spectrogram":
-            face_features = self.face_extractor(x1)
+            face_features = self.face_extractor(x1).reshape(-1, 512)
             spectrogram_features = self.spectrogram_extractor(x2)
             combined = torch.cat((face_features, spectrogram_features), dim=1)
         else:
@@ -197,11 +200,31 @@ def create_dataloaders(video_folder, model_type, batch_size, transform, target_f
         train_data, val_data = train_test_split(train_val_data, test_size=0.25, random_state=42)
 
         def collate_fn(batch):
-            faces = torch.stack([item[0] for item in batch])
-            spectrograms = torch.stack([item[1] for item in batch])
-            labels = torch.tensor([item[2] for item in batch])
-            return faces, spectrograms, labels
-
+            videos, images, labels = zip(*batch)
+        
+            # Get original lengths
+            lengths = [video.shape[1] for video in videos]
+            max_len = max(lengths)
+            
+            # Pad videos
+            padded_videos = []
+            
+            for video, length in zip(videos, lengths):
+                c, t, h, w = video.shape
+                padding = torch.zeros(c, max_len - t, h, w, dtype=video.dtype)
+                padded_video = torch.cat([video, padding], dim=1)
+                padded_videos.append(padded_video)
+                
+                # Create mask (1 for real data, 0 for padding)
+                mask = torch.zeros(max_len, dtype=torch.bool)
+                mask[:length] = 1
+            
+                videos_batch = torch.stack(padded_videos)
+                images_batch = torch.stack(images)
+                labels_batch = torch.tensor(labels)
+                
+            return videos_batch, images_batch, labels_batch
+        
         train_loader = DataLoader(train_data, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
         val_loader = DataLoader(val_data, batch_size=batch_size, collate_fn=collate_fn)
         test_loader = DataLoader(test_data, batch_size=batch_size, collate_fn=collate_fn)

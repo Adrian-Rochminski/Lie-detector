@@ -24,7 +24,7 @@ COMET_PROJECT_NAME = "lie-detection"  # Zastąp nazwą swojego projektu
 # Hiperparametry
 BATCH_SIZE = 16
 LEARNING_RATE = 1e-4
-EPOCHS = 10
+EPOCHS = 30
 TARGET_FPS = 2
 TARGET_RESOLUTION = (224, 224)
 MIN_FACE_SIZE = 80

@@ -37,8 +37,8 @@ LABELS = {
 }
 
 # Ścieżki do folderów z danymi
-video_folder_images_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos_small")
-video_folder_faces_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos_small")
+video_folder_images_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos")
+video_folder_faces_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos")
 
 # Transformacje
 transform = transforms.Compose([

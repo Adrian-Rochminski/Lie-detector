@@ -1,6 +1,7 @@
 import comet_ml
 import os
 import torch
+import torch.nn as nn
 from torch.utils.data import DataLoader
 from torchmetrics import MetricCollection
 from torchmetrics.classification import BinaryAccuracy, BinaryF1Score, BinaryPrecision, BinaryRecall
@@ -8,6 +9,7 @@ from torchvision import transforms, models
 import pytorch_lightning as pl
 from pytorch_lightning.loggers import CometLogger
 from torchvision.transforms import v2
+from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
 from models import ImageFeatureExtractor, SpectrogramFeatureExtractor, FaceFeatureExtractor
 from dataset import VideoFrameDataset, VideoSpectrogramDataset, VideoFaceDetectionDataset, load_video_data
@@ -35,8 +37,8 @@ LABELS = {
 }
 
 # Ścieżki do folderów z danymi
-video_folder_images_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos")
-video_folder_faces_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos")
+video_folder_images_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos_small")
+video_folder_faces_spec = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos_small")
 
 # Transformacje
 transform = transforms.Compose([
@@ -49,59 +51,80 @@ class LieDetectionModel(pl.LightningModule):
         super().__init__()
         self.learning_rate = learning_rate
         self.model_type = model_type
-
-        if model_type == "image_spectrogram":
-            self.image_extractor = ImageFeatureExtractor()
-            self.spectrogram_extractor = SpectrogramFeatureExtractor()
-            self.fusion = torch.nn.Linear(2048 + 128, 256)
-            self.classifier = torch.nn.Linear(256, 1)
-        elif model_type == "face_spectrogram":
-            # self.face_extractor = FaceFeatureExtractor()
-            face_model = models.video.r2plus1d_18(weights=models.video.R2Plus1D_18_Weights.DEFAULT)
-            face_model = torch.nn.Sequential(*(list(face_model.children())[:-1]))
-            self.face_extractor = face_model
-            self.spectrogram_extractor = SpectrogramFeatureExtractor()
-            self.fusion = torch.nn.Linear(512 + 128, 256)
-            self.classifier = torch.nn.Linear(256, 1)
-        else:
-            raise ValueError(f"Nieznany typ modelu: {model_type}. Wybierz 'image_spectrogram' lub 'face_spectrogram'.")
-
+        self.cnn = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
+        # Remove the final fully connected layer
+        self.cnn = torch.nn.Sequential(*list(self.cnn.children())[:-1])
+        self.spectrogram_extractor = SpectrogramFeatureExtractor()
+        cnn_output_size = 512
+        self.rnn = nn.LSTM(
+            input_size=cnn_output_size,
+            hidden_size=256,
+            num_layers=2,
+            batch_first=True,
+            dropout=0.2,
+            bidirectional=False
+        )
+        self.fusion = torch.nn.Linear(256 + 128, 256)
+        self.classifier = torch.nn.Linear(256, 1)
         self.relu = torch.nn.ReLU()
         self.sigmoid = torch.nn.Sigmoid()
         self.criterion = torch.nn.BCELoss()
-
         metrics = MetricCollection([
             BinaryAccuracy(threshold=0.5),
             BinaryF1Score(threshold=0.5),
             BinaryPrecision(threshold=0.5),
             BinaryRecall(threshold=0.5),
         ])
-
         self.train_metrics = metrics.clone(prefix='train_')
         self.valid_metrics = metrics.clone(prefix='val_')
-
         self.test_labels, self.test_preds = [], []
         self.test_logits = []
-
-    def forward(self, x1, x2):
-        if self.model_type == "image_spectrogram":
-            image_features = self.image_extractor(x1)
-            spectrogram_features = self.spectrogram_extractor(x2)
-            combined = torch.cat((image_features, spectrogram_features), dim=1)
-        elif self.model_type == "face_spectrogram":
-            face_features = self.face_extractor(x1).reshape(-1, 512)
-            spectrogram_features = self.spectrogram_extractor(x2)
-            combined = torch.cat((face_features, spectrogram_features), dim=1)
-        else:
-            raise ValueError("Błąd w forward pass: nieznany typ modelu.")
-
+        
+    def forward(self, face_frames, spectogram, seq_lengths):
+        # Process face frames with CNN and RNN
+        batch_size, max_seq_len = face_frames.shape[0], face_frames.shape[1]
+        
+        # Reshape to process all frames through CNN at once
+        # [B, T, C, H, W] -> [B*T, C, H, W]
+        frames_reshaped = face_frames.view(-1, *face_frames.shape[2:])
+        
+        # Extract CNN features for each frame
+        frame_features = self.cnn(frames_reshaped)  # [B*T, 512, 1, 1]
+        frame_features = frame_features.squeeze(-1).squeeze(-1)  # [B*T, 512]
+        
+        # Reshape back to [B, T, 512]
+        frame_features = frame_features.view(batch_size, max_seq_len, -1)
+        
+        # Pack the sequences for RNN
+        packed_features = nn.utils.rnn.pack_padded_sequence(
+            frame_features, 
+            seq_lengths.cpu(), 
+            batch_first=True,
+            enforce_sorted=False
+        )
+        
+        # Process through LSTM
+        rnn_output, (hidden, _) = self.rnn(packed_features)
+        
+        # Use the last hidden state from the LSTM
+        # hidden shape: [num_layers * num_directions, batch, hidden_size]
+        # We want the last layer's hidden state
+        final_hidden = hidden[-1]  # [batch_size, hidden_size]
+        
+        # Process spectrogram features
+        spectrogram_features = self.spectrogram_extractor(spectogram)
+        
+        # Combine features from both modalities
+        combined = torch.cat((final_hidden, spectrogram_features), dim=1)
         fused = self.relu(self.fusion(combined))
+        
+        # Final classification
         return self.sigmoid(self.classifier(fused))
 
     def training_step(self, batch, batch_idx):
-        x1, x2, y = batch
+        face_frames, spectograms, y, seq_lengths = batch
         y = y.float().unsqueeze(1)
-        logits = self(x1, x2)
+        logits = self(face_frames, spectograms, seq_lengths)
         loss = self.criterion(logits, y)
         self.log('train_loss', loss)
         output = self.train_metrics(logits, y)
@@ -109,9 +132,9 @@ class LieDetectionModel(pl.LightningModule):
         return loss
 
     def validation_step(self, batch, batch_idx):
-        x1, x2, y = batch
+        face_frames, spectograms, y, seq_lengths = batch
         y = y.float().unsqueeze(1)
-        logits = self(x1, x2)
+        logits = self(face_frames, spectograms, seq_lengths)
         loss = self.criterion(logits, y)
         self.valid_metrics.update(logits, y)
         self.log('val_loss', loss)
@@ -123,9 +146,9 @@ class LieDetectionModel(pl.LightningModule):
         self.valid_metrics.reset()
 
     def test_step(self, batch, batch_idx):
-        x1, x2, y = batch
+        face_frames, spectograms, y, seq_lengths = batch
         y = y.float().unsqueeze(1)
-        logits = self(x1, x2)
+        logits = self(face_frames, spectograms, seq_lengths)
         loss = self.criterion(logits, y)
         preds = (logits > 0.5).float()
         acc = (preds == y).float().mean()
@@ -192,38 +215,35 @@ def create_dataloaders(video_folder, model_type, batch_size, transform, target_f
         combined_data = []
         min_len = min(len(face_dataset), len(spectrogram_dataset))
         for i in range(min_len):
-            face, label_face = face_dataset[i]
+            face, label_face, seq_len = face_dataset[i]
             spec, label_spec = spectrogram_dataset[i]
-            combined_data.append(((face), (spec), label_face))
+            combined_data.append((face, spec, label_face, seq_len))
 
         train_val_data, test_data = train_test_split(combined_data, test_size=0.2, random_state=42)
         train_data, val_data = train_test_split(train_val_data, test_size=0.25, random_state=42)
 
         def collate_fn(batch):
-            videos, images, labels = zip(*batch)
-        
-            # Get original lengths
-            lengths = [video.shape[1] for video in videos]
-            max_len = max(lengths)
+            batch.sort(key=lambda x: x[2], reverse=True)
             
-            # Pad videos
-            padded_videos = []
+            frames, specs, labels, seq_lengths = zip(*batch)
             
-            for video, length in zip(videos, lengths):
-                c, t, h, w = video.shape
-                padding = torch.zeros(c, max_len - t, h, w, dtype=video.dtype)
-                padded_video = torch.cat([video, padding], dim=1)
-                padded_videos.append(padded_video)
-                
-                # Create mask (1 for real data, 0 for padding)
-                mask = torch.zeros(max_len, dtype=torch.bool)
-                mask[:length] = 1
+            max_seq_len = max(seq_lengths)
             
-                videos_batch = torch.stack(padded_videos)
-                images_batch = torch.stack(images)
-                labels_batch = torch.tensor(labels)
-                
-            return videos_batch, images_batch, labels_batch
+            c, h, w = frames[0].size(1), frames[0].size(2), frames[0].size(3)
+            
+            batch_size = len(frames)
+            padded_frames = torch.zeros(batch_size, max_seq_len, c, h, w)
+            
+            for i, seq in enumerate(frames):
+                end = seq_lengths[i]
+                padded_frames[i, :end] = seq
+
+            specs = torch.stack(specs)
+            
+            labels = torch.tensor(labels)
+            seq_lengths = torch.tensor(seq_lengths)
+            
+            return padded_frames, specs, labels, seq_lengths
         
         train_loader = DataLoader(train_data, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
         val_loader = DataLoader(val_data, batch_size=batch_size, collate_fn=collate_fn)

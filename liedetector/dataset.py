@@ -105,14 +105,13 @@ def load_video_data(video_folder, load_frames=True, load_spectrograms=True, load
                             end_x = min(rgb_frame.shape[1], x + w + margin_x)
                             end_y = min(rgb_frame.shape[0], y + h + margin_y)
                             cropped_face = Image.fromarray(rgb_frame[start_y:end_y, start_x:end_x])
-                            target_size = (128, 128)
+                            target_size = (224, 224)
                             resized_face = cropped_face.resize(target_size)
                             face_frames.append(resized_face)
                 frame_number += 1
             cap.release()
             face_video = torch.cat([torchvision.transforms.ToTensor()(frame).unsqueeze(0) for frame in face_frames])
-            face_video = face_video.permute(1, 0, 2, 3)
-            faces_data.append((face_video, label))
+            faces_data.append((face_video, label, len(face_frames)))
 
     return {
         'frames': frames_data if load_frames else [],
@@ -369,7 +368,7 @@ class VideoFaceDetectionDataset(Dataset):
                         end_x = min(rgb_frame.shape[1], x + w + margin_x)
                         end_y = min(rgb_frame.shape[0], y + h + margin_y)
                         cropped_face = Image.fromarray(rgb_frame[start_y:end_y, start_x:end_x])
-                        target_size = (128, 128)
+                        target_size = (182, 182)
                         resized_face = cropped_face.resize(target_size)
                         frames_with_faces.append(resized_face)
 
@@ -400,7 +399,7 @@ class VideoFaceDetectionDataset(Dataset):
 
         print(f"\nPrzykładowe {len(sample_data)} wykryte twarze z wideo:")
         fig, axes = plt.subplots(1, len(sample_data), figsize=(15, 3))
-        for i, (face_video, label) in enumerate(sample_data):
+        for i, (face_video, label, _) in enumerate(sample_data):
             face_img = face_video[0].permute(1, 2, 0).numpy()[..., :3]
             axes[i].imshow(face_img)
             axes[i].set_title(f"Wykryto: {label}")
@@ -413,7 +412,7 @@ class VideoFaceDetectionDataset(Dataset):
 
     def __getitem__(self, idx):
         """Pobiera próbkę z datasetu na danym indeksie."""
-        face_video, label = self.data[idx]
+        face_video, label, seq_len = self.data[idx]
         if self.transform:
             face_video = self.transform(face_video)
-        return face_video, label
+        return face_video, label, seq_len

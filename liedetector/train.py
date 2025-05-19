@@ -23,8 +23,8 @@ COMET_PROJECT_NAME = "lie-detection"  # Zastąp nazwą swojego projektu
 
 # Hiperparametry
 BATCH_SIZE = 16
-LEARNING_RATE = 1e-4
-EPOCHS = 30
+LEARNING_RATE = 2e-5
+EPOCHS = 100
 TARGET_FPS = 2
 TARGET_RESOLUTION = (224, 224)
 MIN_FACE_SIZE = 80
@@ -52,7 +52,6 @@ class LieDetectionModel(pl.LightningModule):
         self.learning_rate = learning_rate
         self.model_type = model_type
         self.cnn = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
-        # Remove the final fully connected layer
         self.cnn = torch.nn.Sequential(*list(self.cnn.children())[:-1])
         self.spectrogram_extractor = SpectrogramFeatureExtractor()
         cnn_output_size = 512
@@ -65,10 +64,10 @@ class LieDetectionModel(pl.LightningModule):
             bidirectional=False
         )
         self.fusion = torch.nn.Linear(256 + 128, 256)
-        self.classifier = torch.nn.Linear(256, 1)
+        self.classifier = torch.nn.Linear(256, 2)
         self.relu = torch.nn.ReLU()
         self.sigmoid = torch.nn.Sigmoid()
-        self.criterion = torch.nn.BCELoss()
+        self.criterion = nn.BCEWithLogitsLoss()
         metrics = MetricCollection([
             BinaryAccuracy(threshold=0.5),
             BinaryF1Score(threshold=0.5),
@@ -81,62 +80,43 @@ class LieDetectionModel(pl.LightningModule):
         self.test_logits = []
         
     def forward(self, face_frames, spectogram, seq_lengths):
-        # Process face frames with CNN and RNN
         batch_size, max_seq_len = face_frames.shape[0], face_frames.shape[1]
-        
-        # Reshape to process all frames through CNN at once
-        # [B, T, C, H, W] -> [B*T, C, H, W]
         frames_reshaped = face_frames.view(-1, *face_frames.shape[2:])
-        
-        # Extract CNN features for each frame
-        frame_features = self.cnn(frames_reshaped)  # [B*T, 512, 1, 1]
-        frame_features = frame_features.squeeze(-1).squeeze(-1)  # [B*T, 512]
-        
-        # Reshape back to [B, T, 512]
+        frame_features = self.cnn(frames_reshaped)
+        frame_features = frame_features.squeeze(-1).squeeze(-1)
         frame_features = frame_features.view(batch_size, max_seq_len, -1)
-        
-        # Pack the sequences for RNN
         packed_features = nn.utils.rnn.pack_padded_sequence(
             frame_features, 
             seq_lengths.cpu(), 
             batch_first=True,
             enforce_sorted=False
         )
-        
-        # Process through LSTM
         rnn_output, (hidden, _) = self.rnn(packed_features)
-        
-        # Use the last hidden state from the LSTM
-        # hidden shape: [num_layers * num_directions, batch, hidden_size]
-        # We want the last layer's hidden state
-        final_hidden = hidden[-1]  # [batch_size, hidden_size]
-        
-        # Process spectrogram features
+        final_hidden = hidden[-1]
         spectrogram_features = self.spectrogram_extractor(spectogram)
-        
-        # Combine features from both modalities
         combined = torch.cat((final_hidden, spectrogram_features), dim=1)
         fused = self.relu(self.fusion(combined))
-        
-        # Final classification
-        return self.sigmoid(self.classifier(fused))
+        # Return logits directly without sigmoid for BCEWithLogitsLoss
+        return self.classifier(fused)
 
     def training_step(self, batch, batch_idx):
         face_frames, spectograms, y, seq_lengths = batch
-        y = y.float().unsqueeze(1)
+        # Expect y to have shape [batch_size, 2] for double output
+        y_onehot = torch.nn.functional.one_hot(y.long(), num_classes=2).float()
         logits = self(face_frames, spectograms, seq_lengths)
-        loss = self.criterion(logits, y)
+        loss = self.criterion(logits, y_onehot)
         self.log('train_loss', loss)
-        output = self.train_metrics(logits, y)
+        output = self.train_metrics(torch.sigmoid(logits), y_onehot)
         self.log_dict(output)
         return loss
 
     def validation_step(self, batch, batch_idx):
         face_frames, spectograms, y, seq_lengths = batch
-        y = y.float().unsqueeze(1)
+        y_onehot = torch.nn.functional.one_hot(y.long(), num_classes=2).float()
+        
         logits = self(face_frames, spectograms, seq_lengths)
-        loss = self.criterion(logits, y)
-        self.valid_metrics.update(logits, y)
+        loss = self.criterion(logits, y_onehot)
+        self.valid_metrics.update(torch.sigmoid(logits), y_onehot)
         self.log('val_loss', loss)
         return loss
 
@@ -147,15 +127,18 @@ class LieDetectionModel(pl.LightningModule):
 
     def test_step(self, batch, batch_idx):
         face_frames, spectograms, y, seq_lengths = batch
-        y = y.float().unsqueeze(1)
+        y_onehot = torch.nn.functional.one_hot(y.long(), num_classes=2).float()
+        
         logits = self(face_frames, spectograms, seq_lengths)
-        loss = self.criterion(logits, y)
-        preds = (logits > 0.5).float()
-        acc = (preds == y).float().mean()
+        loss = self.criterion(logits, y_onehot)
+        
+        pred_classes = torch.argmax(logits, dim=1)
+        acc = (pred_classes == y.long()).float().mean()
+        
         self.log('test_loss', loss)
         self.log('test_acc', acc)
-        self.test_preds.append(preds)
-        self.test_labels.append(y)
+        self.test_preds.append(torch.sigmoid(logits) > 0.5)
+        self.test_labels.append(y_onehot)
         self.test_logits.append(logits)
         return loss, acc
 

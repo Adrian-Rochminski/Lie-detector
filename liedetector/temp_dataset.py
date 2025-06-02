@@ -1,6 +1,7 @@
 import os
 import torch
 from matplotlib import pyplot as plt
+from mediapipe.python.solutions.face_detection import FaceDetection
 from torch.utils.data import Dataset, DataLoader
 import pytorch_lightning as pl
 from abc import ABC, abstractmethod
@@ -43,15 +44,6 @@ class OneModalDataset(Dataset, ABC):
             waveform = self.augment(waveform, sample_rate)
         return waveform, sample_rate
 
-    # def _get_lengths(self):
-    #     lengths = []
-    #     for file in self.file_list:
-    #         video_path = os.path.join(self.data_dir, file)
-    #         waveform, sample_rate = torchaudio.load(video_path)
-    #         # TODO find better method
-    #         spectrogram = torchaudio.transforms.MelSpectrogram(sample_rate=sample_rate)(waveform)
-    #         lengths.append(spectrogram.shape[2])
-    #     return lengths
 
 class SpectrogramDataset(OneModalDataset):
     """Dataset for loading spectrograms from video files."""
@@ -100,7 +92,7 @@ class AudioDataset(OneModalDataset):
 class ImagesDataset(OneModalDataset):
     """Dataset for loading images from video files."""
     def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None=None):
-        super().__init__(data_dir, augmentations)
+        super().__init__(data_dir, None)
 
     def __len__(self):
         return len(self.file_list)
@@ -121,67 +113,31 @@ class ImagesDataset(OneModalDataset):
 
 class FaceDataset(OneModalDataset):
     """Dataset for loading sequences of faces from video files."""
-    def __init__(self, data_dir: str, target_fps: int = 1):
+    def __init__(self, data_dir: str,
+                 augmentations: audiomentations.Compose|None=None):
         super().__init__(data_dir, None)
-        self.target_fps = target_fps
-
-        self.mp_face_detection = mp.solutions.face_detection
-        self.face_detector = self.mp_face_detection.FaceDetection(min_detection_confidence=0.5)
+        self.file_list = [f for f in os.listdir(data_dir) if f.endswith('.gif')]
 
     def __len__(self):
         return len(self.file_list)
 
     def __getitem__(self, idx):
-        video_path = os.path.join(self.data_dir, self.file_list[idx])
-        face_frames = self._extract_faces_from_video(video_path)
-        if face_frames:
-            face_video = torch.cat([v2.Compose([
-                v2.ToImage(),
-                v2.ToDtype(torch.float32, scale=True)
-            ])(frame).unsqueeze(0) for frame in face_frames])
-            return face_video
-        else:
-            return torch.tensor([])
+        gif_path = os.path.join(self.data_dir, self.file_list[idx])
 
-    def _extract_faces_from_video(self, video_path):
-        cap = cv2.VideoCapture(video_path)
-        frame_rate = cap.get(cv2.CAP_PROP_FPS)
-        extraction_interval = int(frame_rate / self.target_fps) if self.target_fps > 0 else 1
-        frame_number = 0
-        face_frames = []
+        frames = []
+        with Image.open(gif_path) as img:
+            for frame_idx in range(img.n_frames):
+                img.seek(frame_idx)
+                frame = img.copy()
+                if frame.mode != 'RGB':
+                    frame = frame.convert('RGB')
+                frames.append(v2.Compose([
+                    v2.ToImage(),
+                    v2.ToDtype(torch.float32, scale=True)
+                ])(frame))
+        frames = torch.stack(frames).permute(1, 0, 2, 3)
+        return frames
 
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            if frame_number % extraction_interval == 0:
-                rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                results = self.face_detector.process(rgb_frame)
-                if results.detections:
-                    for detection in results.detections:
-                        bboxC = detection.location_data.relative_bounding_box
-                        ih, iw, _ = rgb_frame.shape
-                        x = int(bboxC.xmin * iw)
-                        y = int(bboxC.ymin * ih)
-                        w = int(bboxC.width * iw)
-                        h = int(bboxC.height * ih)
-
-                        # Add margin
-                        margin_percent = 0.1
-                        margin_x = int(w * margin_percent)
-                        margin_y = int(h * margin_percent)
-                        start_x = max(0, x - margin_x)
-                        start_y = max(0, y - margin_y)
-                        end_x = min(rgb_frame.shape[1], x + w + margin_x)
-                        end_y = min(rgb_frame.shape[0], y + h + margin_y)
-
-                        cropped_face = Image.fromarray(rgb_frame[start_y:end_y, start_x:end_x])
-                        target_size = (128, 128)
-                        resized_face = cropped_face.resize(target_size)
-                        face_frames.append(resized_face)
-            frame_number += 1
-        cap.release()
-        return face_frames
 
 class MultiModalDataset(Dataset):
     """Dataset that combines multiple modalities."""
@@ -316,18 +272,3 @@ def tensor_to_gif(tensor, path, duration=120, loop=1):
             duration=duration,
             loop=loop
         )
-
-
-# if __name__ == "__main__":
-    # data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=32,
-    #                                    datasets=[SpectrogramDataset, AudioDataset, ImagesDataset, FaceDataset])
-    # data_module.setup()
-    #
-    # y, X = data_module.train_dataset[0]
-    # print([x.shape for x in X])
-
-    # ds = FaceDataset('../datasets/dolos/train')
-    # tensor_to_gif(ds[0], 'face.gif')
-
-    # ds = MelSpectrogramDataset('../datasets/dolos/train')
-    # plot_samples(ds)

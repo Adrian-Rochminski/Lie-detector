@@ -22,42 +22,23 @@ class OneModalModel(nn.Module, ABC):
         pass
 
 class AudioModel(OneModalModel):
-    """Placeholder for an audio model."""
+    """Model extracting features from audio."""
 
     def __init__(self, input_dim: int, output_dim: int):
         super().__init__(input_dim, output_dim)
         self.model = nn.Sequential(
-            nn.Conv1d(input_dim, 64, kernel_size=3),
+            nn.Conv1d(input_dim, 32, kernel_size=3),
+            nn.ReLU(),
+            nn.Conv1d(32, 64, kernel_size=3),
+            nn.ReLU(),
+            nn.Conv1d(64, 128, kernel_size=3),
+            nn.ReLU(),
             nn.AdaptiveAvgPool1d(1),
         )
         self.fc = nn.Sequential(
-            nn.Linear(64, 64),
+            nn.Linear(128, 256),
             nn.ReLU(),
-            nn.Linear(64, output_dim)
-        )
-
-    def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
-        batch_outputs = []
-        for x in x_list:
-            x = self.model(x)
-            x = x.squeeze()
-            x = self.fc(x)
-            batch_outputs.append(x)
-        return torch.stack(batch_outputs)
-
-class SpectrogramModel(OneModalModel):
-    """Placeholder for a spectrogram model."""
-
-    def __init__(self, input_dim: int, output_dim: int):
-        super().__init__(input_dim, output_dim)
-        self.model = nn.Sequential(
-            nn.Conv2d(input_dim, 64, kernel_size=3),
-            nn.AdaptiveAvgPool2d((1,1)),
-        )
-        self.fc = nn.Sequential(
-            nn.Linear(64, 64),
-            nn.ReLU(),
-            nn.Linear(64, output_dim)
+            nn.Linear(256, output_dim)
         )
 
     def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
@@ -70,34 +51,77 @@ class SpectrogramModel(OneModalModel):
         return torch.stack(batch_outputs)
 
 class ImageModel(OneModalModel):
-    """Placeholder for an image model."""
+    """Model extracting features from single images."""
 
     def __init__(self, input_dim: int, output_dim: int):
         super().__init__(input_dim, output_dim)
         self.model = nn.Sequential(
-            nn.Flatten(),
-            nn.Linear(input_dim, 64),
+            nn.Conv2d(input_dim, 32, kernel_size=3),
             nn.ReLU(),
-            nn.Linear(64, output_dim)
+            nn.Conv2d(32, 64, kernel_size=3),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+            nn.Conv2d(64, 128, kernel_size=3),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+            nn.Conv2d(128, 256, kernel_size=3),
+            nn.ReLU(),
+
+            nn.AdaptiveAvgPool2d((1,1)),
+        )
+        self.fc = nn.Sequential(
+            nn.Linear(256, 512),
+            nn.ReLU(),
+            nn.Linear(512, output_dim)
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.model(x)
+    def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
+        batch_outputs = []
+        for x in x_list:
+            x = self.model(x)
+            x = x.squeeze()
+            x = self.fc(x)
+            batch_outputs.append(x)
+        return torch.stack(batch_outputs)
 
-class MultimodalModel(L.LightningModule):
-    """Multimodal model handling different modalities."""
+class ImageSequenceModel(OneModalModel):
+    """Model extracting features from sequence of images."""
 
-    def __init__(self, models: List[OneModalModel], hidden_dim: int, num_classes: int, learning_rate: float = 1e-3):
-        super(MultimodalModel, self).__init__()
-        self.save_hyperparameters()
-
-        self.models = nn.ModuleList(models)
-        self.fusion = nn.Linear(sum(m.output_dim for m in models), hidden_dim)
-        self.classifier = nn.Sequential(
+    def __init__(self, input_dim: int, output_dim: int):
+        super().__init__(input_dim, output_dim)
+        self.model = nn.Sequential(
+            nn.Conv3d(input_dim, 32, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
             nn.ReLU(),
-            nn.Linear(hidden_dim, num_classes),
+            nn.Conv3d(32, 64, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
+            nn.ReLU(),
+            nn.Conv3d(64, 128, kernel_size=(3, 3, 3)),
+            nn.ReLU(),
+            nn.Conv3d(128, 256, kernel_size=(3, 3, 3)),
+            nn.ReLU(),
+            nn.AdaptiveAvgPool3d((1, 1, 1)),
         )
 
+        self.fc = nn.Sequential(
+            nn.Linear(256, 512),
+            nn.ReLU(),
+            nn.Linear(512, output_dim)
+        )
+
+    def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
+        batch_outputs = []
+        for x in x_list:
+            x = self.model(x)
+            x = x.squeeze()
+            x = self.fc(x)
+            batch_outputs.append(x)
+        return torch.stack(batch_outputs)
+
+
+class ClassificationModel(L.LightningModule):
+    """Binary classification model."""
+
+    def __init__(self):
+        super().__init__()
         self.criterion = nn.BCEWithLogitsLoss()
         metrics = torchmetrics.MetricCollection([
             BinaryAccuracy(threshold=0.5),
@@ -109,13 +133,6 @@ class MultimodalModel(L.LightningModule):
         self.valid_metrics = metrics.clone(prefix='val_')
         self.test_metrics = metrics.clone(prefix='test_')
         self.test_preds, self.test_labels, self.test_logits = [], [], []
-
-    def forward(self, X: List[torch.Tensor]) -> torch.Tensor:
-        outs = [model(x) for x, model in zip(X, self.models)]
-        combined_features = torch.cat(outs, dim=1)
-        fused_features = self.fusion(combined_features)
-        output = self.classifier(fused_features)
-        return output
 
     def training_step(self, batch):
         y, X = batch
@@ -171,18 +188,70 @@ class MultimodalModel(L.LightningModule):
         }
 
 
+class MultimodalFusionModel(ClassificationModel):
+    """Model handling different modalities using linear fusion."""
 
-if __name__ == "__main__":
-    audio_model = AudioModel(input_dim=100, output_dim=32)
-    spectrogram_model = SpectrogramModel(input_dim=100, output_dim=32)
-    image_model = ImageModel(input_dim=100, output_dim=32)
+    def __init__(self, models: List[OneModalModel], num_classes: int,
+                 hidden_dim: int, learning_rate: float = 1e-3):
+        super(MultimodalFusionModel, self).__init__()
+        self.save_hyperparameters()
+        self.models = nn.ModuleList(models)
+        self.fusion = nn.Linear(sum(m.output_dim for m in models), hidden_dim)
+        self.classifier = nn.Sequential(
+            nn.ReLU(),
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.ReLU(),
+            nn.Linear(hidden_dim // 2, num_classes)
+        )
 
-    models = [audio_model, spectrogram_model, image_model]
-    multimodal_model = MultimodalModel(models, hidden_dim=64, num_classes=2)
+    def forward(self, X: List[torch.Tensor]) -> torch.Tensor:
+        outs = [model(x) for x, model in zip(X, self.models)]
+        combined_features = torch.cat(outs, dim=1)
+        fused_features = self.fusion(combined_features)
+        output = self.classifier(fused_features)
+        return output
 
-    audio_input = torch.randn(1, 100)
-    spectrogram_input = torch.randn(1, 100)
-    image_input = torch.randn(1, 100)
 
-    output = multimodal_model([audio_input, spectrogram_input, image_input])
-    print(output)
+class CrossModalAttentionLayer(nn.Module):
+    def __init__(self, embed_dim, num_heads):
+        super().__init__()
+        self.cross_attention = nn.MultiheadAttention(embed_dim=embed_dim, num_heads=num_heads)
+
+    def forward(self, modality1, modality2):
+        modality1 = modality1.unsqueeze(0)
+        modality2 = modality2.unsqueeze(0)
+        attn_output1, _ = self.cross_attention(modality1, modality2, modality2)
+        attn_output2, _ = self.cross_attention(modality2, modality1, modality1)
+        return attn_output1.squeeze(0), attn_output2.squeeze(0)
+
+class MultimodalAttentionModel(ClassificationModel):
+    """Model handling different modalities using attention blocks."""
+
+    def __init__(self, models: List[OneModalModel], num_classes: int,
+                 n_attention: int, learning_rate: float = 1e-3):
+        super(MultimodalAttentionModel, self).__init__()
+        self.save_hyperparameters()
+
+        self.models = nn.ModuleList(models)
+
+        embed_dim = models[0].output_dim
+        self.joint_attention = nn.ModuleList([
+            CrossModalAttentionLayer(embed_dim=embed_dim, num_heads=8)
+            for _ in range(n_attention)
+        ])
+
+        self.classifier = nn.Sequential(
+            nn.ReLU(),
+            nn.Linear(embed_dim * 2, num_classes),
+        )
+
+
+    def forward(self, X: List[torch.Tensor]) -> torch.Tensor:
+        outs1, outs2 = [model(x) for x, model in zip(X, self.models)]
+
+        for layer in self.joint_attention:
+            outs1, outs2 = layer(outs1, outs2)
+
+        combined_features = torch.cat((outs1, outs2), dim=1)
+        output = self.classifier(combined_features)
+        return output

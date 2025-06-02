@@ -5,7 +5,7 @@ import pytorch_lightning as pl
 from pytorch_lightning.loggers import CometLogger
 from dotenv import load_dotenv
 
-from liedetector.temp_dataset import MelSpectrogramDataset
+from liedetector.temp_dataset import MelSpectrogramDataset, FaceDataset
 from temp_dataset import SpectrogramDataset, AudioDataset, ImagesDataset, MultiModalDataModule
 from temp_models import *
 
@@ -14,6 +14,7 @@ load_dotenv()
 COMET_API_KEY = os.getenv("COMET_API_KEY")
 COMET_PROJECT_NAME = "lie-detection"
 MAX_EPOCHS = 100
+MIN_EPOCHS = 20
 LABELS = {
     "truth": 0,
     "lie": 1,
@@ -38,18 +39,21 @@ augment = audiomentations.Compose([
     #         )
 ])
 
-datasets = [MelSpectrogramDataset, AudioDataset]
+datasets = [MelSpectrogramDataset, FaceDataset]
 data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=32, num_workers=11, datasets=datasets, augment=augment)
 data_module.setup()
 
 models = [
-    SpectrogramModel(input_dim=2, output_dim=32),
-    AudioModel(input_dim=2, output_dim=32),
+    ImageModel(input_dim=2, output_dim=512),
+    ImageSequenceModel(input_dim=3, output_dim=512),
 ]
-multimodal_model = MultimodalModel(models, hidden_dim=64, num_classes=2, learning_rate=1e-3)
+# multimodal_model = MultimodalFusionModel(models, hidden_dim=1024, num_classes=2, learning_rate=1e-3)
+multimodal_model = MultimodalAttentionModel(models, n_attention=6, num_classes=2, learning_rate=1e-3)
+
 
 trainer = L.Trainer(
     max_epochs=MAX_EPOCHS,
+    min_epochs=MIN_EPOCHS,
     accelerator="auto",
     callbacks=[
         L.callbacks.EarlyStopping('val_loss', patience=10, mode='min'),

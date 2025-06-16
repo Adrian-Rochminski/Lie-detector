@@ -1,22 +1,26 @@
-import os
-
-import librosa
-import torch
 from temp_dataset import *
 import matplotlib.pyplot as plt
 import numpy as np
+import torch
+
+def plot_label_distribution(labels, title, ax=None):
+    unique, counts = np.unique(labels, return_counts=True)
+    if ax is None:
+        fig, ax = plt.subplots()
+    ax.bar(unique, counts)
+    ax.set_title(title)
+    ax.set_xlabel('Label')
+    ax.set_ylabel('Frequency')
+
 
 def plot_combined_label_distribution(train_labels, valid_labels, test_labels):
-    unique = np.unique(np.concatenate([train_labels, valid_labels, test_labels]))
+    fig, axes = plt.subplots(1, 3)
 
-    plt.bar(unique - 0.25, np.array([np.sum(train_labels == u) for u in unique]), width=0.25, label='Train')
-    plt.bar(unique, np.array([np.sum(valid_labels == u) for u in unique]), width=0.25, label='Valid')
-    plt.bar(unique + 0.25, np.array([np.sum(test_labels == u) for u in unique]), width=0.25, label='Test')
+    plot_label_distribution(train_labels, "Train Label Distribution", axes[0])
+    plot_label_distribution(valid_labels, "Validation Label Distribution", axes[1])
+    plot_label_distribution(test_labels, "Test Label Distribution", axes[2])
 
-    plt.title('Combined Label Distribution')
-    plt.xlabel('Label')
-    plt.ylabel('Count')
-    plt.legend()
+    plt.tight_layout()
     plt.show()
 
 def plot_waveform(waveform, sample_rate, title="Waveform", axes=None):
@@ -47,43 +51,43 @@ def plot_faces(faces, title="Faces", ax=None, n_faces=5):
 
     if ax is None:
         _, ax = plt.subplots(1, n_faces)
-    # if title is not None:
-    #     ax.set_title(title)
     for a, face in zip(ax, faces):
         a.imshow(face)
         a.axis('off')
 
 def plot_samples_from_datasets(sd, ad, fd, index):
-    # Plot Spectrogram
-    specgram, _ = sd[index]
-    plot_spectrogram(specgram, title=f"Spectrogram Sample {index+1}")
+    fig, axes = plt.subplots(2, 1)
 
     # Plot Waveform
     waveform, sample_rate = ad[index]
-    plot_waveform(waveform, sample_rate, title=f"Waveform Sample {index+1}")
+    plot_waveform(waveform, sample_rate, title=f"Waveform Sample {index+1}", axes=axes[0])
+
+    # Plot Spectrogram
+    specgram, _ = sd[index]
+    plot_spectrogram(specgram, title=f"Spectrogram Sample {index+1}", ax=axes[1])
 
     # Plot Faces
     faces = fd[index]
-    plot_faces(faces)
+    plot_faces(faces, ax=None)
+
+    plt.tight_layout()
     plt.show()
 
 if __name__ == '__main__':
     dataset_dir = '../datasets/dolos'
 
+    train_labels = load_labels(os.path.join(dataset_dir, 'train'))
+    valid_labels = load_labels(os.path.join(dataset_dir, 'valid'))
+    test_labels = load_labels(os.path.join(dataset_dir, 'test'))
+
+    plot_combined_label_distribution(train_labels, valid_labels, test_labels)
+
     for dir in ['test', 'train', 'valid']:
         data_dir = f'{dataset_dir}/{dir}'
 
         sd = SpectrogramDataset(data_dir=data_dir)
-        ad = AudioDataset(data_dir=data_dir)
+        ad = AudioDataset(data_dir=data_dir, force_mono=True)
         fd = FaceDataset(data_dir=data_dir)
 
-        # train_labels = load_labels(os.path.join(data_dir, 'train'))
-        # valid_labels = load_labels(os.path.join(data_dir, 'valid'))
-        # test_labels = load_labels(os.path.join(data_dir, 'test'))
-        #
-        # # Plot combined label distributions
-        # plot_combined_label_distribution(train_labels, valid_labels, test_labels)
-
-        # Plot some samples
         for i in range(3):
             plot_samples_from_datasets(sd, ad, fd, i)

@@ -27,16 +27,16 @@ comet_logger = CometLogger(
 
 augment = audiomentations.Compose([
     audiomentations.AddGaussianNoise(min_amplitude=0.001, max_amplitude=0.015, p=0.5),
-    # audiomentations.AddShortNoises(
-    #             sounds_path="ESC-50/audio/",
-    #             noise_rms="absolute",
-    #             min_absolute_noise_rms_db=-50.0,
-    #             max_absolute_noise_rms_db=-20.0,
-    #             min_time_between_sounds=2.0,
-    #             max_time_between_sounds=8.0,
-    #             noise_transform=audiomentations.PolarityInversion(),
-    #             p=0.9
-    #         )
+    audiomentations.AddShortNoises(
+                sounds_path="ESC-50/audio/",
+                noise_rms="absolute",
+                min_absolute_noise_rms_db=-50.0,
+                max_absolute_noise_rms_db=-20.0,
+                min_time_between_sounds=2.0,
+                max_time_between_sounds=8.0,
+                noise_transform=audiomentations.PolarityInversion(),
+                p=0.9
+            )
 ])
 
 datasets = [MelSpectrogramDataset, AudioDataset]

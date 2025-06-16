@@ -17,10 +17,11 @@ LABELS = {
 
 class OneModalDataset(Dataset, ABC):
     """Abstract base class for modality-specific datasets."""
-    def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None):
+    def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None, force_mono=False):
         self.data_dir = data_dir
         self.file_list = [f for f in os.listdir(data_dir) if f.endswith('.mp4')]
         self.augment = augmentations
+        self.force_mono = force_mono
 
     @abstractmethod
     def __len__(self):
@@ -33,6 +34,10 @@ class OneModalDataset(Dataset, ABC):
     def _load_audio(self, idx):
         video_path = os.path.join(self.data_dir, self.file_list[idx])
         waveform, sample_rate = torchaudio.load(video_path)
+
+        if self.force_mono:
+            if waveform.shape[0] > 1:
+                waveform = torch.mean(waveform, dim=0, keepdim=True)
 
         if self.augment:
             waveform = self.augment(waveform, sample_rate)
@@ -73,15 +78,15 @@ class MelSpectrogramDataset(OneModalDataset):
 
 class AudioDataset(OneModalDataset):
     """Dataset for loading raw audio signals from video files."""
-    def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None=None):
-        super().__init__(data_dir, augmentations)
+    def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None=None, force_mono=False):
+        super().__init__(data_dir, augmentations, force_mono=force_mono)
 
     def __len__(self):
         return len(self.file_list)
 
     def __getitem__(self, idx):
         waveform, sample_rate = self._load_audio(idx)
-        return waveform#, sample_rate
+        return waveform, sample_rate
 
 class ImagesDataset(OneModalDataset):
     """Dataset for loading images from video files."""

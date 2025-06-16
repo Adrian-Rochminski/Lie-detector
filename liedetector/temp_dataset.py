@@ -1,18 +1,12 @@
 import os
 import torch
-from matplotlib import pyplot as plt
-from mediapipe.python.solutions.face_detection import FaceDetection
 from torch.utils.data import Dataset, DataLoader
 import pytorch_lightning as pl
 from abc import ABC, abstractmethod
 import torchaudio
-import librosa
 import cv2
-import numpy as np
-import mediapipe as mp
 from typing import List, Optional, Tuple
 from PIL import Image
-from torchvision.transforms import functional as F
 import audiomentations
 from torchvision.transforms import v2
 
@@ -209,66 +203,3 @@ class MultiModalDataModule(pl.LightningDataModule):
     def test_dataloader(self):
         return DataLoader(self.test_dataset, batch_size=self.batch_size,
                           num_workers=self.num_workers, collate_fn=custom_collate)
-
-
-
-def plot_waveform(waveform, sr, title="Waveform", ax=None):
-    waveform = waveform.numpy()
-
-    num_channels, num_frames = waveform.shape
-    time_axis = torch.arange(0, num_frames) / sr
-
-    if ax is None:
-        _, ax = plt.subplots(num_channels, 1, figsize=(15, 5))
-    if num_channels == 1:
-        ax.plot(time_axis, waveform[0], linewidth=1)
-    else:
-        ax[0].plot(time_axis, waveform[0], linewidth=1)
-    ax.grid(True)
-    ax.set_xlim([0, time_axis[-1]])
-    ax.set_title(title)
-
-def plot_spectrogram(specgram, title=None, ylabel="freq_bin", ax=None):
-    if ax is None:
-        _, ax = plt.subplots(1, 1, figsize=(15, 5))
-    if title is not None:
-        ax.set_title(title)
-    ax.set_ylabel(ylabel)
-    specgram = specgram.numpy()
-    specgram = librosa.power_to_db(np.abs(specgram))
-    ax.imshow(specgram, origin="lower", aspect="auto", interpolation="nearest")
-
-def plot_samples(dataset, num_samples=3):
-    """Plot samples from the dataset."""
-    fig, axes = plt.subplots(num_samples, 1, figsize=(15, 10))
-    for i in range(num_samples):
-        sample = dataset[i]
-        if isinstance(sample, torch.Tensor):
-            if sample.dim() == 3:  # Spectrogram
-                plot_spectrogram(sample[0], title=f"Sample {i+1}", ax=axes[i])
-            elif sample.dim() == 2:  # Audio waveform
-                waveform, sr = sample[0]
-                plot_waveform(waveform, sr, title=f"Sample {i+1}", ax=axes[i])
-        elif isinstance(sample, np.ndarray):  # Image
-            axes[i].imshow(sample)
-            axes[i].axis('off')
-    plt.tight_layout()
-    plt.show()
-
-def tensor_to_gif(tensor, path, duration=120, loop=1):
-    tensor = tensor.cpu()
-
-    frames = []
-    for t in range(tensor.shape[0]):
-        frame = tensor[t]
-        pil_img = F.to_pil_image(frame)
-        frames.append(pil_img)
-
-    if frames:
-        frames[0].save(
-            path,
-            save_all=True,
-            append_images=frames[1:],
-            duration=duration,
-            loop=loop
-        )

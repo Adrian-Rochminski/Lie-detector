@@ -39,14 +39,15 @@ augment = audiomentations.Compose([
     #         )
 ])
 
-datasets = [MelSpectrogramDataset, FaceDataset]
+datasets = [MelSpectrogramDataset, AudioDataset]
 data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=32, num_workers=11, datasets=datasets, augment=augment)
 data_module.setup()
 
 models = [
     ImageModel(input_dim=2, output_dim=512),
-    ImageSequenceModel(input_dim=3, output_dim=512),
+    AudioModel(input_dim=2, output_dim=512),
 ]
+
 # multimodal_model = MultimodalFusionModel(models, hidden_dim=1024, num_classes=2, learning_rate=1e-3)
 multimodal_model = MultimodalAttentionModel(models, n_attention=6, num_classes=2, learning_rate=1e-3)
 

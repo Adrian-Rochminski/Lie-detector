@@ -24,7 +24,7 @@ train_files, temp_files = train_test_split(
 valid_files, test_files = train_test_split(
     temp_files,
     test_size=2/3,  # 2/3 of 30% = 20% test, 1/3 = 10% valid
-    random_state=42,
+    random_state=1111,    # original DOLOD seed
     shuffle=True
 )
 

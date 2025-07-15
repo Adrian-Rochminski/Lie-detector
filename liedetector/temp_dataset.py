@@ -1,4 +1,5 @@
 import os
+import random
 import torch
 from torch.utils.data import Dataset, DataLoader
 import pytorch_lightning as pl
@@ -86,7 +87,7 @@ class AudioDataset(OneModalDataset):
 
     def __getitem__(self, idx):
         waveform, sample_rate = self._load_audio(idx)
-        return waveform, sample_rate
+        return waveform#, sample_rate
 
 class ImagesDataset(OneModalDataset):
     """Dataset for loading images from video files."""
@@ -125,15 +126,20 @@ class FaceDataset(OneModalDataset):
 
         frames = []
         with Image.open(gif_path) as img:
+            flipped = random.randint(0,1)
+            transform = v2.Compose([
+                    v2.ToImage(),
+                    v2.Grayscale(),
+                    v2.RandomVerticalFlip(p=flipped),
+                    v2.ToDtype(torch.float32, scale=True)
+            ])
+
             for frame_idx in range(img.n_frames):
                 img.seek(frame_idx)
                 frame = img.copy()
                 if frame.mode != 'RGB':
                     frame = frame.convert('RGB')
-                frames.append(v2.Compose([
-                    v2.ToImage(),
-                    v2.ToDtype(torch.float32, scale=True)
-                ])(frame))
+                frames.append(transform(frame))
         frames = torch.stack(frames).permute(1, 0, 2, 3)
         return frames
 

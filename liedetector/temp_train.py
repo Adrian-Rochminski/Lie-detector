@@ -4,7 +4,6 @@ import os
 import pytorch_lightning as pl
 from pytorch_lightning.loggers import CometLogger
 from dotenv import load_dotenv
-
 from liedetector.temp_dataset import MelSpectrogramDataset, FaceDataset
 from temp_dataset import SpectrogramDataset, AudioDataset, ImagesDataset, MultiModalDataModule
 from temp_models import *
@@ -27,29 +26,22 @@ comet_logger = CometLogger(
 
 augment = audiomentations.Compose([
     audiomentations.AddGaussianNoise(min_amplitude=0.001, max_amplitude=0.015, p=0.5),
-    audiomentations.AddShortNoises(
-                sounds_path="ESC-50/audio/",
-                noise_rms="absolute",
-                min_absolute_noise_rms_db=-50.0,
-                max_absolute_noise_rms_db=-20.0,
-                min_time_between_sounds=2.0,
-                max_time_between_sounds=8.0,
-                noise_transform=audiomentations.PolarityInversion(),
-                p=0.9
-            )
 ])
 
-datasets = [MelSpectrogramDataset, AudioDataset]
-data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=32, num_workers=11, datasets=datasets, augment=augment)
+datasets = [
+    # MelSpectrogramDataset,
+    AudioDataset,
+    FaceDataset,
+]
+data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=4, num_workers=11, datasets=datasets, augment=augment)
 data_module.setup()
 
 models = [
-    ImageModel(input_dim=2, output_dim=512),
     AudioModel(input_dim=2, output_dim=512),
+    ImageSequenceModel(input_dim=1, output_dim=512),
 ]
 
-# multimodal_model = MultimodalFusionModel(models, hidden_dim=1024, num_classes=2, learning_rate=1e-3)
-multimodal_model = MultimodalAttentionModel(models, n_attention=6, num_classes=2, learning_rate=1e-3)
+multimodal_model = MultimodalAttentionModel(models, n_attention=3, num_classes=2, learning_rate=1e-4)
 
 
 trainer = L.Trainer(
@@ -57,7 +49,7 @@ trainer = L.Trainer(
     min_epochs=MIN_EPOCHS,
     accelerator="auto",
     callbacks=[
-        L.callbacks.EarlyStopping('val_loss', patience=10, mode='min'),
+        L.callbacks.EarlyStopping('val_loss', patience=15, mode='min'),
         L.callbacks.LearningRateMonitor(logging_interval='epoch'),
         L.callbacks.ModelCheckpoint(
                 monitor='val_loss',

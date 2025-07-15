@@ -38,10 +38,12 @@ class AudioModel(OneModalModel):
         self.fc = nn.Sequential(
             nn.Linear(128, 256),
             nn.ReLU(),
+            nn.Dropout(p=0.5),
             nn.Linear(256, output_dim)
         )
 
     def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
+        # Funny loop things because of changing length of sequences.
         batch_outputs = []
         for x in x_list:
             x = self.model(x)
@@ -72,10 +74,12 @@ class ImageModel(OneModalModel):
         self.fc = nn.Sequential(
             nn.Linear(256, 512),
             nn.ReLU(),
+            nn.Dropout(p=0.5),
             nn.Linear(512, output_dim)
         )
 
     def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
+        # Funny loop things because of changing length of sequences.
         batch_outputs = []
         for x in x_list:
             x = self.model(x)
@@ -90,7 +94,9 @@ class ImageSequenceModel(OneModalModel):
     def __init__(self, input_dim: int, output_dim: int):
         super().__init__(input_dim, output_dim)
         self.model = nn.Sequential(
-            nn.Conv3d(input_dim, 32, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
+            nn.Conv3d(input_dim, 16, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
+            nn.ReLU(),
+            nn.Conv3d(16, 32, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
             nn.ReLU(),
             nn.Conv3d(32, 64, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
             nn.ReLU(),
@@ -104,10 +110,12 @@ class ImageSequenceModel(OneModalModel):
         self.fc = nn.Sequential(
             nn.Linear(256, 512),
             nn.ReLU(),
+            nn.Dropout(p=0.5),
             nn.Linear(512, output_dim)
         )
 
     def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
+        # Funny loop things because of changing length of sequences.
         batch_outputs = []
         for x in x_list:
             x = self.model(x)
@@ -201,7 +209,10 @@ class MultimodalFusionModel(ClassificationModel):
             nn.ReLU(),
             nn.Linear(hidden_dim, hidden_dim // 2),
             nn.ReLU(),
-            nn.Linear(hidden_dim // 2, num_classes)
+            nn.Dropout(p=0.5),
+            nn.Linear(hidden_dim // 2, hidden_dim // 4),
+            nn.ReLU(),
+            nn.Linear(hidden_dim // 4, num_classes)
         )
 
     def forward(self, X: List[torch.Tensor]) -> torch.Tensor:
@@ -215,14 +226,12 @@ class MultimodalFusionModel(ClassificationModel):
 class CrossModalAttentionLayer(nn.Module):
     def __init__(self, embed_dim, num_heads):
         super().__init__()
-        self.cross_attention = nn.MultiheadAttention(embed_dim=embed_dim, num_heads=num_heads)
+        self.cross_attention = nn.MultiheadAttention(embed_dim=embed_dim, num_heads=num_heads, batch_first=True)
 
     def forward(self, modality1, modality2):
-        modality1 = modality1.unsqueeze(0)
-        modality2 = modality2.unsqueeze(0)
         attn_output1, _ = self.cross_attention(modality1, modality2, modality2)
         attn_output2, _ = self.cross_attention(modality2, modality1, modality1)
-        return attn_output1.squeeze(0), attn_output2.squeeze(0)
+        return attn_output1, attn_output2
 
 class MultimodalAttentionModel(ClassificationModel):
     """Model handling different modalities using attention blocks."""
@@ -242,12 +251,17 @@ class MultimodalAttentionModel(ClassificationModel):
 
         self.classifier = nn.Sequential(
             nn.ReLU(),
-            nn.Linear(embed_dim * 2, num_classes),
+            nn.Linear(embed_dim * 2, embed_dim),
+            nn.ReLU(),
+            nn.Dropout(p=0.5),
+            nn.Linear(embed_dim, embed_dim // 2),
+            nn.ReLU(),
+            nn.Linear(embed_dim // 2, num_classes)
         )
 
 
     def forward(self, X: List[torch.Tensor]) -> torch.Tensor:
-        outs1, outs2 = [model(x) for x, model in zip(X, self.models)]
+        outs1, outs2 = [extractor(x) for x, extractor in zip(X, self.models)]
 
         for layer in self.joint_attention:
             outs1, outs2 = layer(outs1, outs2)

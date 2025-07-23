@@ -1,13 +1,15 @@
-import audiomentations
 import comet_ml
+import audiomentations
 import os
-import pytorch_lightning as pl
 from pytorch_lightning.loggers import CometLogger
 from dotenv import load_dotenv
+
 from liedetector.temp_dataset import MelSpectrogramDataset, FaceDataset
 from temp_dataset import SpectrogramDataset, AudioDataset, ImagesDataset, MultiModalDataModule
 from temp_models import *
 
+# print(torchaudio.list_audio_backends()) # must be ffmpeg
+torch.set_float32_matmul_precision('high')
 load_dotenv()
 
 COMET_API_KEY = os.getenv("COMET_API_KEY")
@@ -23,24 +25,29 @@ comet_logger = CometLogger(
     api_key=COMET_API_KEY,
     project=COMET_PROJECT_NAME,
 )
+comet_logger.experiment.log_code(folder="liedetector/")
 
 augment = audiomentations.Compose([
     audiomentations.AddGaussianNoise(min_amplitude=0.001, max_amplitude=0.015, p=0.5),
 ])
 
 datasets = [
-    # MelSpectrogramDataset,
-    AudioDataset,
+    MelSpectrogramDataset,
+    # AudioDataset,
     FaceDataset,
 ]
 data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=4, num_workers=11, datasets=datasets, augment=augment)
 data_module.setup()
 
+embedding_dim = 512
 models = [
-    AudioModel(input_dim=2, output_dim=512),
-    ImageSequenceModel(input_dim=1, output_dim=512),
+    ImageModel(input_dim=1, output_dim=embedding_dim),
+    # AudioModel(input_dim=2, output_dim=embedding_dim),
+    ImageSequenceModel(input_dim=1, output_dim=embedding_dim),
 ]
 
+# hidden_dim = embedding_dim * 2
+# multimodal_model = MultimodalFusionModel(models=models, hidden_dim=hidden_dim, num_classes=2, learning_rate=1e-4)
 multimodal_model = MultimodalAttentionModel(models, n_attention=3, num_classes=2, learning_rate=1e-4)
 
 

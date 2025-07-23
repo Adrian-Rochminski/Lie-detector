@@ -43,7 +43,6 @@ class AudioModel(OneModalModel):
         )
 
     def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
-        # Funny loop things because of changing length of sequences.
         batch_outputs = []
         for x in x_list:
             x = self.model(x)
@@ -68,8 +67,7 @@ class ImageModel(OneModalModel):
             nn.MaxPool2d(2),
             nn.Conv2d(128, 256, kernel_size=3),
             nn.ReLU(),
-
-            nn.AdaptiveAvgPool2d((1,1)),
+            nn.AdaptiveAvgPool2d((1, 1)),
         )
         self.fc = nn.Sequential(
             nn.Linear(256, 512),
@@ -144,7 +142,7 @@ class ClassificationModel(L.LightningModule):
 
     def training_step(self, batch):
         y, X = batch
-        y_onehot = F.one_hot(y.long(), num_classes=2).float()
+        y_onehot = F.one_hot(y, num_classes=2).float()
         logits = self(X)
         loss = self.criterion(logits, y_onehot)
         self.log('train_loss', loss, batch_size=len(y))
@@ -154,7 +152,7 @@ class ClassificationModel(L.LightningModule):
 
     def validation_step(self, batch):
         y, X = batch
-        y_onehot = F.one_hot(y.long(), num_classes=2).float()
+        y_onehot = F.one_hot(y, num_classes=2).float()
         logits = self(X)
         loss = self.criterion(logits, y_onehot)
         self.log('val_loss', loss, batch_size=len(y))
@@ -164,7 +162,7 @@ class ClassificationModel(L.LightningModule):
 
     def test_step(self, batch):
         y, X = batch
-        y_onehot = F.one_hot(y.long(), num_classes=2).float()
+        y_onehot = F.one_hot(y, num_classes=2).float()
         logits = self(X)
         loss = self.criterion(logits, y_onehot)
         self.log('test_loss', loss, batch_size=len(y))
@@ -245,7 +243,7 @@ class MultimodalAttentionModel(ClassificationModel):
 
         embed_dim = models[0].output_dim
         self.joint_attention = nn.ModuleList([
-            CrossModalAttentionLayer(embed_dim=embed_dim, num_heads=8)
+            CrossModalAttentionLayer(embed_dim=embed_dim, num_heads=4)
             for _ in range(n_attention)
         ])
 
@@ -258,7 +256,6 @@ class MultimodalAttentionModel(ClassificationModel):
             nn.ReLU(),
             nn.Linear(embed_dim // 2, num_classes)
         )
-
 
     def forward(self, X: List[torch.Tensor]) -> torch.Tensor:
         outs1, outs2 = [extractor(x) for x, extractor in zip(X, self.models)]

@@ -1,7 +1,7 @@
 import os
 import random
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 import pytorch_lightning as pl
 from abc import ABC, abstractmethod
 import torchaudio
@@ -10,6 +10,8 @@ from typing import List, Optional, Tuple
 from PIL import Image
 import audiomentations
 from torchvision.transforms import v2
+
+# torchaudio.set_audio_backend("ffmpeg")
 
 LABELS = {
     "truth": 0,
@@ -34,7 +36,11 @@ class OneModalDataset(Dataset, ABC):
 
     def _load_audio(self, idx):
         video_path = os.path.join(self.data_dir, self.file_list[idx])
-        waveform, sample_rate = torchaudio.load(video_path)
+        try:
+            waveform, sample_rate = torchaudio.load(video_path)
+        except Exception as e:
+            print(f"Failed to read audio file {video_path}: {e}")
+            raise
 
         if self.force_mono:
             if waveform.shape[0] > 1:
@@ -48,7 +54,7 @@ class OneModalDataset(Dataset, ABC):
 class SpectrogramDataset(OneModalDataset):
     """Dataset for loading spectrograms from video files."""
     def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None=None):
-        super().__init__(data_dir, augmentations)
+        super().__init__(data_dir, augmentations, force_mono=True)
 
     def __len__(self):
         return len(self.file_list)
@@ -64,7 +70,7 @@ class SpectrogramDataset(OneModalDataset):
 class MelSpectrogramDataset(OneModalDataset):
     """Dataset for loading melspectrograms from video files."""
     def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None=None):
-        super().__init__(data_dir, augmentations)
+        super().__init__(data_dir, augmentations, force_mono=True)
 
     def __len__(self):
         return len(self.file_list)
@@ -76,6 +82,22 @@ class MelSpectrogramDataset(OneModalDataset):
             torchaudio.transforms.AmplitudeToDB(),
         )(waveform)
         return spectrogram
+
+class ChromagramDataset(OneModalDataset):
+    """Dataset for loading chromagrams from video files."""
+    def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None=None):
+        super().__init__(data_dir, augmentations, force_mono=True)
+
+    def __len__(self):
+        return len(self.file_list)
+
+    def __getitem__(self, idx):
+        waveform, sample_rate = self._load_audio(idx)
+        spectrogram = torch.nn.Sequential(
+            torchaudio.prototype.transfoms.ChromaSpectrogram(sample_rate=sample_rate, n_fft=400),
+        )(waveform)
+        return spectrogram
+
 
 class AudioDataset(OneModalDataset):
     """Dataset for loading raw audio signals from video files."""
@@ -130,7 +152,7 @@ class FaceDataset(OneModalDataset):
             transform = v2.Compose([
                     v2.ToImage(),
                     v2.Grayscale(),
-                    v2.RandomVerticalFlip(p=flipped),
+                    v2.RandomHorizontalFlip(p=flipped),
                     v2.ToDtype(torch.float32, scale=True)
             ])
 
@@ -164,7 +186,7 @@ def load_labels(data_dir: str):
         data = f.read().splitlines()
 
     labels = [LABELS[label] for label in data]
-    return torch.FloatTensor(labels)
+    return torch.LongTensor(labels)
 
 
 def custom_collate(batch):
@@ -204,8 +226,14 @@ class MultiModalDataModule(pl.LightningDataModule):
 
 
     def train_dataloader(self):
-        return DataLoader(self.train_dataset, batch_size=self.batch_size, shuffle=True,
-                          num_workers=self.num_workers, collate_fn=custom_collate)
+        n_trues = sum(self.train_labels).item()
+        n_falses = len(self.train_labels) - n_trues
+        sample_weights = [1.0 / n_trues if label == 1 else 1.0 / n_falses for label in self.train_labels]
+        sampler = WeightedRandomSampler(sample_weights, num_samples=len(self.train_labels), replacement=True)
+
+        return DataLoader(self.train_dataset, batch_size=self.batch_size,
+                          num_workers=self.num_workers, collate_fn=custom_collate,
+                          sampler=sampler)
 
     def val_dataloader(self):
         return DataLoader(self.valid_dataset, batch_size=self.batch_size,

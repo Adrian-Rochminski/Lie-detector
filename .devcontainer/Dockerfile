@@ -16,6 +16,7 @@ RUN pip3 install tensorflow[and-cuda]
 # Install other commonly used data science packages
 RUN pip3 install numpy pandas matplotlib scikit-learn comet_ml datasets optuna
 
+RUN apt-get update && apt-get install ffmpeg libsm6 libxext6  -y
 
 # Set the working directory
 WORKDIR /workspace

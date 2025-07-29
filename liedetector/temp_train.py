@@ -4,8 +4,7 @@ import os
 from pytorch_lightning.loggers import CometLogger
 from dotenv import load_dotenv
 
-from liedetector.temp_dataset import MelSpectrogramDataset, FaceDataset
-from temp_dataset import SpectrogramDataset, AudioDataset, ImagesDataset, MultiModalDataModule
+from temp_dataset import MelSpectrogramDataset, FaceDataset, MultiModalDataModule
 from temp_models import *
 
 # print(torchaudio.list_audio_backends()) # must be ffmpeg
@@ -36,7 +35,7 @@ datasets = [
     # AudioDataset,
     FaceDataset,
 ]
-data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=4, num_workers=11, datasets=datasets, augment=augment)
+data_module = MultiModalDataModule(data_dir='./datasets/dolos', batch_size=4, num_workers=11, datasets=datasets, augment=augment)
 data_module.setup()
 
 embedding_dim = 512

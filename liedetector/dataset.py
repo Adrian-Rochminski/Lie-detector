@@ -8,10 +8,30 @@ from PIL import Image
 from librosa.feature import melspectrogram
 from moviepy.video.io.VideoFileClip import VideoFileClip
 from torch.utils.data import Dataset
-from mtcnn import MTCNN
+import mediapipe as mp
 import random
 import matplotlib.pyplot as plt
 from tqdm import tqdm
+import torchvision
+from torchvision.transforms import functional as F
+
+def tensor_to_gif(tensor, path, duration=120, loop=1):
+    tensor = tensor.cpu()
+    
+    frames = []
+    for t in range(tensor.shape[0]):
+        frame = tensor[t]
+        pil_img = F.to_pil_image(frame)
+        frames.append(pil_img)
+    
+    if frames:
+        frames[0].save(
+            path,
+            save_all=True,
+            append_images=frames[1:],
+            duration=duration,
+            loop=loop
+        )
 
 def extract_audio_features(video_path, sample_rate=22050, duration=None):
     """Wyciąga mel-spektrogram z pliku wideo."""
@@ -44,11 +64,14 @@ def extract_audio_features(video_path, sample_rate=22050, duration=None):
         print(f"Wystąpił błąd podczas wyodrębniania dźwięku z {video_path}: {e}")
         return torch.zeros(1, 128, 87)
 
-def load_video_data(video_folder, load_frames=True, load_spectrograms=True, load_faces=True, target_fps=1, sample_rate=22050, duration=None, min_face_size=20, device='cpu', limit=None):
+def load_video_data(video_folder, load_frames=True, load_spectrograms=True, load_faces=True, target_fps=4, sample_rate=22050, duration=None, min_face_size=20, device='cpu', limit=None):
     """Wczytuje dane z plików wideo i zwraca je w postaci słownika."""
     video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
     frames_data, spectrograms_data, faces_data = [], [], []
-    detector = MTCNN(device=device)
+    
+    # Initialize MediaPipe Face Detection
+    mp_face_detection = mp.solutions.face_detection
+    face_detector = mp_face_detection.FaceDetection(min_detection_confidence=0.5)
 
     for i, video_file in enumerate(tqdm(video_files)):
         if limit is not None and i > limit:
@@ -56,6 +79,7 @@ def load_video_data(video_folder, load_frames=True, load_spectrograms=True, load
 
         video_path = os.path.join(video_folder, video_file)
         label = 1 if "truth" in os.path.basename(video_path) else 0
+        face_frames = []
 
         if load_frames:
             cap = cv2.VideoCapture(video_path)
@@ -91,10 +115,19 @@ def load_video_data(video_folder, load_frames=True, load_spectrograms=True, load
                     break
                 if frame_number % extraction_interval == 0:
                     rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    faces_data_frame = detector.detect_faces(rgb_frame)
-                    if faces_data_frame:
-                        for face in faces_data_frame:
-                            x, y, w, h = face['box']
+                    
+                    # MediaPipe face detection
+                    results = face_detector.process(rgb_frame)
+                    if results.detections:
+                        for detection in results.detections:
+                            bboxC = detection.location_data.relative_bounding_box
+                            ih, iw, _ = rgb_frame.shape
+                            x = int(bboxC.xmin * iw)
+                            y = int(bboxC.ymin * ih)
+                            w = int(bboxC.width * iw)
+                            h = int(bboxC.height * ih)
+                            
+                            # Add margin
                             margin_percent = 0.1
                             margin_x = int(w * margin_percent)
                             margin_y = int(h * margin_percent)
@@ -102,12 +135,18 @@ def load_video_data(video_folder, load_frames=True, load_spectrograms=True, load
                             start_y = max(0, y - margin_y)
                             end_x = min(rgb_frame.shape[1], x + w + margin_x)
                             end_y = min(rgb_frame.shape[0], y + h + margin_y)
+                            
                             cropped_face = Image.fromarray(rgb_frame[start_y:end_y, start_x:end_x])
                             target_size = (128, 128)
                             resized_face = cropped_face.resize(target_size)
-                            faces_data.append((resized_face, 1))
+                            face_frames.append(resized_face)
+                        
                 frame_number += 1
             cap.release()
+            
+            if face_frames:
+                face_video = torch.cat([torchvision.transforms.ToTensor()(frame).unsqueeze(0) for frame in face_frames])
+                faces_data.append((face_video, label, len(face_frames)))
 
     return {
         'frames': frames_data if load_frames else [],
@@ -330,13 +369,18 @@ class VideoFaceDetectionDataset(Dataset):
             self.video_folder = video_folder
             self.device = device
             self.video_files = [f for f in os.listdir(video_folder) if f.endswith(('.mp4', '.avi', '.mov'))]
-            self.detector = MTCNN(device=device)
             self.data = self._load_data()
         self.transform = transform
         self._show_sample_faces(5)
 
     def _extract_frames_and_detect_faces(self, video_path):
-        """Wyciąga klatki z filmu z zadaną liczbą klatek na sekundę i wykrywa na nich twarze."""
+        # Initialize MediaPipe Face Detection
+        mp_face_detection = mp.solutions.face_detection
+        face_detection = mp_face_detection.FaceDetection(
+            model_selection=1,  # 0 for short-range, 1 for full-range detection
+            min_detection_confidence=0.5
+        )
+        
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             return []
@@ -351,11 +395,26 @@ class VideoFaceDetectionDataset(Dataset):
             if not ret:
                 break
             if frame_number % extraction_interval == 0:
+                # Convert BGR to RGB for MediaPipe
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                faces_data = self.detector.detect_faces(rgb_frame)
-                if faces_data:
-                    for face in faces_data:
-                        x, y, w, h = face['box']
+                
+                # Process the image with MediaPipe
+                results = face_detection.process(rgb_frame)
+                
+                # Check if any faces were detected
+                if results.detections:
+                    for detection in results.detections:
+                        # Get bounding box coordinates
+                        bboxC = detection.location_data.relative_bounding_box
+                        ih, iw, _ = rgb_frame.shape
+                        
+                        # Convert relative coordinates to absolute
+                        x = int(bboxC.xmin * iw)
+                        y = int(bboxC.ymin * ih)
+                        w = int(bboxC.width * iw)
+                        h = int(bboxC.height * ih)
+                        
+                        # Add margin
                         margin_percent = 0.1
                         margin_x = int(w * margin_percent)
                         margin_y = int(h * margin_percent)
@@ -363,14 +422,17 @@ class VideoFaceDetectionDataset(Dataset):
                         start_y = max(0, y - margin_y)
                         end_x = min(rgb_frame.shape[1], x + w + margin_x)
                         end_y = min(rgb_frame.shape[0], y + h + margin_y)
+                        
+                        # Crop, convert to PIL Image, and resize
                         cropped_face = Image.fromarray(rgb_frame[start_y:end_y, start_x:end_x])
-                        target_size = (128, 128)
+                        target_size = (224, 224)
                         resized_face = cropped_face.resize(target_size)
                         frames_with_faces.append(resized_face)
 
             frame_number += 1
 
         cap.release()
+        
         return frames_with_faces
 
     def _load_data(self):
@@ -394,7 +456,8 @@ class VideoFaceDetectionDataset(Dataset):
 
         print(f"\nPrzykładowe {len(sample_data)} wykryte twarze z wideo:")
         fig, axes = plt.subplots(1, len(sample_data), figsize=(15, 3))
-        for i, (face_img, label) in enumerate(sample_data):
+        for i, (face_video, label, _) in enumerate(sample_data):
+            face_img = face_video[0].permute(1, 2, 0).numpy()[..., :3]
             axes[i].imshow(face_img)
             axes[i].set_title(f"Wykryto: {label}")
             axes[i].axis('off')
@@ -406,7 +469,7 @@ class VideoFaceDetectionDataset(Dataset):
 
     def __getitem__(self, idx):
         """Pobiera próbkę z datasetu na danym indeksie."""
-        face_image, label = self.data[idx]
+        face_video, label, seq_len = self.data[idx]
         if self.transform:
-            face_image = self.transform(face_image)
-        return face_image, label
+            face_video = self.transform(face_video)
+        return face_video, label, seq_len

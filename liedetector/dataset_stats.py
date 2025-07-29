@@ -1,63 +1,93 @@
-import os
-import torch
-from sklearn.model_selection import train_test_split
-from torchvision.transforms import v2
-from dataset import VideoFrameDataset, VideoSpectrogramDataset, VideoFaceDetectionDataset, load_video_data
+from temp_dataset import *
 import matplotlib.pyplot as plt
 import numpy as np
+import torch
 
-def plot_label_distribution(labels, title):
+def plot_label_distribution(labels, title, ax=None):
     unique, counts = np.unique(labels, return_counts=True)
-    plt.bar(unique, counts)
-    plt.title(title)
-    plt.xlabel('Label')
-    plt.ylabel('Count')
+    if ax is None:
+        fig, ax = plt.subplots()
+    ax.bar(unique, counts)
+    ax.set_title(title)
+    ax.set_xlabel('Label')
+    ax.set_ylabel('Frequency')
+
+
+def plot_combined_label_distribution(train_labels, valid_labels, test_labels):
+    fig, axes = plt.subplots(1, 3)
+
+    plot_label_distribution(train_labels, "Train Label Distribution", axes[0])
+    plot_label_distribution(valid_labels, "Validation Label Distribution", axes[1])
+    plot_label_distribution(test_labels, "Test Label Distribution", axes[2])
+
+    plt.tight_layout()
     plt.show()
 
-def plot_sample_images(dataset, indices, title, num_samples=5):
-    plt.figure(figsize=(10, 6))
-    plt.suptitle(title)
-    for i, idx in enumerate(indices[:num_samples]):
-        image, _ = dataset[idx]
-        plt.subplot(1, num_samples, i+1)
-        plt.imshow(image.permute(1, 2, 0))
-        plt.axis('off')
-    plt.show()
+def plot_waveform(waveform, sample_rate, title="Waveform", axes=None):
+    waveform = waveform.numpy()
+    num_channels, num_frames = waveform.shape
+    time_axis = torch.arange(0, num_frames) / sample_rate
+    if axes is None:
+        _, axes = plt.subplots(num_channels, 1)
+    if num_channels == 1:
+        axes = [axes]
+    for c in range(num_channels):
+        axes[c].plot(time_axis, waveform[c], linewidth=1)
+        axes[c].grid(True)
+        if num_channels > 1:
+            axes[c].set_ylabel(f"Channel {c+1}")
 
+def plot_spectrogram(specgram, title="Spectrogram", ylabel="freq_bin", ax=None):
+    if ax is None:
+        _, ax = plt.subplots(1, 1)
+    if title is not None:
+        ax.set_title(title)
+    ax.set_ylabel(ylabel)
+    ax.imshow(specgram)
+
+def plot_faces(faces, title="Faces", ax=None, n_faces=5):
+    faces = faces.permute(1, 2, 3, 0)
+    faces = faces[:n_faces]
+
+    if ax is None:
+        _, ax = plt.subplots(1, n_faces)
+    for a, face in zip(ax, faces):
+        a.imshow(face)
+        a.axis('off')
+
+def plot_samples_from_datasets(sd, ad, fd, index):
+    fig, axes = plt.subplots(2, 1)
+
+    # Plot Waveform
+    waveform, sample_rate = ad[index]
+    plot_waveform(waveform, sample_rate, title=f"Waveform Sample {index+1}", axes=axes[0])
+
+    # Plot Spectrogram
+    specgram, _ = sd[index]
+    plot_spectrogram(specgram, title=f"Spectrogram Sample {index+1}", ax=axes[1])
+
+    # Plot Faces
+    faces = fd[index]
+    plot_faces(faces, ax=None)
+
+    plt.tight_layout()
+    plt.show()
 
 if __name__ == '__main__':
-    video_folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datasets/dolos")
-    target_fps = 2
-    target_resolution = (224, 224)
-    transform = v2.Compose([
-        v2.ToImage(),
-        v2.ToDtype(dtype=torch.float32, scale=True)
-    ])
+    dataset_dir = '../datasets/dolos'
 
-    data = load_video_data(video_folder, load_frames=False, load_spectrograms=True, load_faces=True, limit=None)
+    train_labels = load_labels(os.path.join(dataset_dir, 'train'))
+    valid_labels = load_labels(os.path.join(dataset_dir, 'valid'))
+    test_labels = load_labels(os.path.join(dataset_dir, 'test'))
 
-    # Split indices once
-    indices = np.arange(len(data['spectrograms']))
-    train_val_indices, test_indices = train_test_split(indices, test_size=0.2, random_state=42)
-    train_indices, val_indices = train_test_split(train_val_indices, test_size=0.25, random_state=42)
+    plot_combined_label_distribution(train_labels, valid_labels, test_labels)
 
-    # Create datasets
-    face_dataset = VideoFaceDetectionDataset(data=data['faces'], transform=transform, min_face_size=80, device='cpu')
-    spectrogram_dataset = VideoSpectrogramDataset(data=data['spectrograms'], transform=transform)
+    for dir in ['test', 'train', 'valid']:
+        data_dir = f'{dataset_dir}/{dir}'
 
-    # Extract labels for visualization
-    all_labels = [label for _, label in spectrogram_dataset]
-    train_labels = [all_labels[i] for i in train_indices]
-    val_labels = [all_labels[i] for i in val_indices]
-    test_labels = [all_labels[i] for i in test_indices]
+        sd = SpectrogramDataset(data_dir=data_dir)
+        ad = AudioDataset(data_dir=data_dir, force_mono=True)
+        fd = FaceDataset(data_dir=data_dir)
 
-    # Plot label distributions
-    plot_label_distribution(all_labels, 'Label Distribution - Whole Dataset')
-    plot_label_distribution(train_labels, 'Label Distribution - Train Set')
-    plot_label_distribution(val_labels, 'Label Distribution - Validation Set')
-    plot_label_distribution(test_labels, 'Label Distribution - Test Set')
-
-    # Plot sample images
-    plot_sample_images(spectrogram_dataset, train_indices, 'Sample Images - Train Set')
-    plot_sample_images(spectrogram_dataset, val_indices, 'Sample Images - Validation Set')
-    plot_sample_images(spectrogram_dataset, test_indices, 'Sample Images - Test Set')
+        for i in range(3):
+            plot_samples_from_datasets(sd, ad, fd, i)

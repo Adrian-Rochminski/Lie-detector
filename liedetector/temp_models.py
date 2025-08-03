@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torchmetrics
+from torchvision import models
 from abc import ABC, abstractmethod
 from typing import List, Tuple
 import pytorch_lightning as L
@@ -91,36 +92,55 @@ class ImageSequenceModel(OneModalModel):
 
     def __init__(self, input_dim: int, output_dim: int):
         super().__init__(input_dim, output_dim)
-        self.model = nn.Sequential(
-            nn.Conv3d(input_dim, 16, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
-            nn.ReLU(),
-            nn.Conv3d(16, 32, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
-            nn.ReLU(),
-            nn.Conv3d(32, 64, kernel_size=(3, 3, 3), padding=(1, 1, 1)),
-            nn.ReLU(),
-            nn.Conv3d(64, 128, kernel_size=(3, 3, 3)),
-            nn.ReLU(),
-            nn.Conv3d(128, 256, kernel_size=(3, 3, 3)),
-            nn.ReLU(),
-            nn.AdaptiveAvgPool3d((1, 1, 1)),
-        )
+        self.cnn = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
+        self.cnn = torch.nn.Sequential(*list(self.cnn.children())[:-1])
+        for param in self.cnn:
+            param.requires_grad = False
+        # self.cnn = nn.Sequential(
+        #     nn.Conv2d(3, 32, 3, padding=1),
+        #     nn.MaxPool2d(2),
+        #     nn.ReLU(),
+        #     nn.Conv2d(32, 64, 3, padding=1),
+        #     nn.MaxPool2d(2),
+        #     nn.ReLU(),
+        #     nn.Conv2d(64, 128, 3, padding=1),
+        #     nn.MaxPool2d(2),
+        #     nn.ReLU(),
+        #     nn.Flatten()
+        # )
 
-        self.fc = nn.Sequential(
-            nn.Linear(256, 512),
-            nn.ReLU(),
-            nn.Dropout(p=0.5),
-            nn.Linear(512, output_dim)
+        self.lstm = nn.LSTM(
+            input_size=2048,
+            hidden_size=512,
+            num_layers=2,
+            batch_first=True,
+            dropout=0.2,
+            bidirectional=False
         )
 
     def forward(self, x_list: List[torch.Tensor]) -> torch.Tensor:
-        # Funny loop things because of changing length of sequences.
-        batch_outputs = []
-        for x in x_list:
-            x = self.model(x)
-            x = x.squeeze()
-            x = self.fc(x)
-            batch_outputs.append(x)
-        return torch.stack(batch_outputs)
+        seq_lengths = torch.tensor([x.shape[0] for x in x_list], dtype=torch.int64)
+        
+        all_frames = torch.cat(x_list, dim=0)
+        
+        cnn_features = self.cnn(all_frames).squeeze(-1).squeeze(-1)
+        
+        split_features = torch.split(cnn_features, seq_lengths.tolist())
+
+        padded_features = nn.utils.rnn.pad_sequence(split_features, batch_first=True, padding_value=0.0)
+        
+        packed_features = nn.utils.rnn.pack_padded_sequence(
+            padded_features, 
+            seq_lengths.cpu(),
+            batch_first=True, 
+            enforce_sorted=False
+        )
+        
+        lstm_out, (hidden, cell) = self.lstm(packed_features)
+        
+        # unpacked_output, _ = nn.utils.rnn.pad_packed_sequence(lstm_out, batch_first=True)
+
+        return hidden[-1]
 
 
 class ClassificationModel(L.LightningModule):
@@ -266,3 +286,7 @@ class MultimodalAttentionModel(ClassificationModel):
         combined_features = torch.cat((outs1, outs2), dim=1)
         output = self.classifier(combined_features)
         return output
+
+if __name__ == "__main__":
+    from torchinfo import summary
+    summary(ImageSequenceModel(3, 64), input_size=(1, 3, 64, 64))

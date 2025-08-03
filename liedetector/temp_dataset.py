@@ -151,7 +151,7 @@ class FaceDataset(OneModalDataset):
             flipped = random.randint(0,1)
             transform = v2.Compose([
                     v2.ToImage(),
-                    v2.Grayscale(),
+                    # v2.Grayscale(),
                     v2.RandomHorizontalFlip(p=flipped),
                     v2.ToDtype(torch.float32, scale=True)
             ])
@@ -162,7 +162,7 @@ class FaceDataset(OneModalDataset):
                 if frame.mode != 'RGB':
                     frame = frame.convert('RGB')
                 frames.append(transform(frame))
-        frames = torch.stack(frames).permute(1, 0, 2, 3)
+        frames = torch.stack(frames)#.permute(1, 0, 2, 3)
         return frames
 
 

@@ -18,11 +18,17 @@ LABELS = {
     "lie": 1,
 }
 
+n_fft = 400
+hop_length = 160
+win_length = 400
+
+
 class OneModalDataset(Dataset, ABC):
     """Abstract base class for modality-specific datasets."""
     def __init__(self, data_dir: str, augmentations: audiomentations.Compose|None, force_mono=False):
         self.data_dir = data_dir
-        self.file_list = [f for f in os.listdir(data_dir) if f.endswith('.mp4')]
+        self.file_list = [f for f in os.listdir(data_dir) if f.endswith('.wav')]
+        self.file_list.sort()
         self.augment = augmentations
         self.force_mono = force_mono
 
@@ -62,7 +68,11 @@ class SpectrogramDataset(OneModalDataset):
     def __getitem__(self, idx):
         waveform, sample_rate = self._load_audio(idx)
         spectrogram = torch.nn.Sequential(
-            torchaudio.transforms.Spectrogram(),
+            torchaudio.transforms.Spectrogram(
+                n_fft=n_fft,
+                hop_length=hop_length,
+                win_length=win_length,
+            ),
             torchaudio.transforms.AmplitudeToDB(),
         )(waveform)
         return spectrogram
@@ -78,7 +88,13 @@ class MelSpectrogramDataset(OneModalDataset):
     def __getitem__(self, idx):
         waveform, sample_rate = self._load_audio(idx)
         spectrogram = torch.nn.Sequential(
-            torchaudio.transforms.MelSpectrogram(sample_rate=sample_rate, n_mels=32),
+            torchaudio.transforms.MelSpectrogram(
+                sample_rate=sample_rate,
+                n_mels=32,
+                n_fft=n_fft,
+                hop_length=hop_length,
+                win_length=win_length,
+            ),
             torchaudio.transforms.AmplitudeToDB(),
         )(waveform)
         return spectrogram
@@ -139,6 +155,7 @@ class FaceDataset(OneModalDataset):
                  augmentations: audiomentations.Compose|None=None):
         super().__init__(data_dir, None)
         self.file_list = [f for f in os.listdir(data_dir) if f.endswith('.gif')]
+        self.file_list.sort()
 
     def __len__(self):
         return len(self.file_list)

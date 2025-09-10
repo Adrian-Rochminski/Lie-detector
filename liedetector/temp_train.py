@@ -4,10 +4,9 @@ import os
 from pytorch_lightning.loggers import CometLogger
 from dotenv import load_dotenv
 
-from temp_dataset import MelSpectrogramDataset, FaceDataset, MultiModalDataModule
+from temp_dataset import MelSpectrogramDataset, FaceDataset, MultiModalDataModule, ChromagramDataset, AudioDataset
 from temp_models import *
 
-# print(torchaudio.list_audio_backends()) # must be ffmpeg
 torch.set_float32_matmul_precision('high')
 load_dotenv()
 
@@ -20,56 +19,59 @@ LABELS = {
     "lie": 1,
 }
 
-comet_logger = CometLogger(
-    api_key=COMET_API_KEY,
-    project=COMET_PROJECT_NAME,
-)
-comet_logger.experiment.log_code(folder="liedetector/")
 
 augment = audiomentations.Compose([
     audiomentations.AddGaussianNoise(min_amplitude=0.001, max_amplitude=0.015, p=0.5),
 ])
 
-datasets = [
-    MelSpectrogramDataset,
-    # AudioDataset,
-    FaceDataset,
+all_datasets = [
+    [AudioDataset, FaceDataset],
+    [MelSpectrogramDataset, FaceDataset],
+    [MelSpectrogramDataset, AudioDataset],
 ]
-data_module = MultiModalDataModule(data_dir='./datasets/dolos', batch_size=4, num_workers=11, datasets=datasets, augment=augment)
-data_module.setup()
 
 embedding_dim = 512
-models = [
-    ImageModel(input_dim=1, output_dim=embedding_dim),
-    # AudioModel(input_dim=2, output_dim=embedding_dim),
-    ImageSequenceModel(input_dim=1, output_dim=embedding_dim),
+all_models = [
+    [AudioModel(input_dim=2, output_dim=embedding_dim), ImageSequenceModel(input_dim=1, output_dim=embedding_dim)],
+    [ImageModel(input_dim=1, output_dim=embedding_dim), ImageSequenceModel(input_dim=1, output_dim=embedding_dim)],
+    [ImageModel(input_dim=1, output_dim=embedding_dim), AudioModel(input_dim=2, output_dim=embedding_dim)]
 ]
 
-# hidden_dim = embedding_dim * 2
-# multimodal_model = MultimodalFusionModel(models=models, hidden_dim=hidden_dim, num_classes=2, learning_rate=1e-4)
-multimodal_model = MultimodalAttentionModel(models, n_attention=3, num_classes=2, learning_rate=1e-4)
 
+def train_multiple_models():
+    comet_logger = CometLogger(
+        api_key=COMET_API_KEY,
+        project=COMET_PROJECT_NAME,
+    )
+    # comet_logger.experiment.log_code(folder="../liedetector/")
 
-trainer = L.Trainer(
-    max_epochs=MAX_EPOCHS,
-    min_epochs=MIN_EPOCHS,
-    accelerator="auto",
-    callbacks=[
-        L.callbacks.EarlyStopping('val_loss', patience=15, mode='min'),
-        L.callbacks.LearningRateMonitor(logging_interval='epoch'),
-        L.callbacks.ModelCheckpoint(
-                monitor='val_loss',
-                dirpath='checkpoints',
-                filename='{source}-{epoch:02d}-{val_loss:.2f}',
-                save_top_k=1,
-                mode='min',
-                save_last=True,
-            )
-    ],
-    logger=comet_logger,
-    # fast_dev_run=True
-)
+    for datasets, models in zip(all_datasets, all_models):
+        data_module = MultiModalDataModule(data_dir='../datasets/dolos', batch_size=4, num_workers=11, datasets=datasets, augment=augment)
+        data_module.setup()
 
-trainer.fit(multimodal_model, datamodule=data_module)
+        # hidden_dim = embedding_dim * 2
+        # multimodal_model = MultimodalFusionModel(models=models, hidden_dim=hidden_dim, num_classes=2, learning_rate=1e-4)
+        multimodal_model = MultimodalAttentionModel(models, n_attention=3, num_classes=2, learning_rate=1e-4)
 
-results = trainer.test(multimodal_model, datamodule=data_module)
+        trainer = L.Trainer(
+            max_epochs=MAX_EPOCHS,
+            min_epochs=MIN_EPOCHS,
+            accelerator="auto",
+            callbacks=[
+                L.callbacks.EarlyStopping('val_loss', patience=15, mode='min'),
+                L.callbacks.LearningRateMonitor(logging_interval='epoch'),
+                L.callbacks.ModelCheckpoint(
+                        monitor='val_loss',
+                        dirpath='checkpoints',
+                        filename='{source}-{epoch:02d}-{val_loss:.2f}',
+                        save_top_k=1,
+                        mode='min',
+                        save_last=True,
+                    )
+            ],
+            logger=comet_logger,
+            # fast_dev_run=True
+        )
+
+        trainer.fit(multimodal_model, datamodule=data_module)
+        results = trainer.test(multimodal_model, datamodule=data_module)
